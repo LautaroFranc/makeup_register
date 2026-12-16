@@ -70,6 +70,7 @@ export interface IStore extends Document {
     welcomeEmailTemplate?: string;
     allowedDomains?: string[]; // Dominios permitidos para CORS
     integrationToken?: string; // Token público de integración
+    quickSaleToken?: string; // Código secreto para link de venta rápida (equipo/WhatsApp)
   };
 
   // Métodos de pago
@@ -287,6 +288,10 @@ const StoreSchema: Schema<IStore> = new Schema(
         type: String,
         default: "",
       },
+      quickSaleToken: {
+        type: String,
+        default: "",
+      },
     },
 
     // Métodos de pago
@@ -362,6 +367,7 @@ StoreSchema.pre<IStore>("save", function (next) {
 StoreSchema.index({ user: 1, isActive: 1 });
 StoreSchema.index({ slug: 1 }, { unique: true });
 StoreSchema.index({ user: 1, name: 1 }, { unique: true });
+StoreSchema.index({ "settings.quickSaleToken": 1 }, { sparse: true });
 
 const Store: Model<IStore> =
   mongoose.models.Store || mongoose.model<IStore>("Store", StoreSchema);

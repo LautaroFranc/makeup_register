@@ -25,6 +25,7 @@ import {
 import { History, Trash2, Package, TrendingUp, Calendar } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { formatToARS } from "@/lib/utils";
+import { QuickSaleLinkButton } from "@/components/QuickSaleLinkButton";
 
 interface Sale {
   _id: string;
@@ -186,7 +187,7 @@ export default function SalesHistoryPage() {
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2">
             <History className="h-8 w-8 text-blue-600" />
@@ -196,6 +197,7 @@ export default function SalesHistoryPage() {
             Gestiona y revisa todas las ventas registradas
           </p>
         </div>
+        <QuickSaleLinkButton />
       </div>
 
       {/* Estadísticas */}

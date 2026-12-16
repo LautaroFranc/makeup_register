@@ -28,12 +28,13 @@ export default function RootLayout({
   const pathname = usePathname();
   const router = useRouter();
 
-  // Rutas públicas: login y el consentimiento OAuth (lo abre un cliente
-  // externo y no debe quedar atrapado detrás de la sesión del panel).
+  // Rutas públicas: login, consentimiento OAuth y link independiente de venta rápida.
   const isPublicRoute =
     pathname === "/login" ||
     pathname === "/oauth" ||
-    pathname.startsWith("/oauth/");
+    pathname.startsWith("/oauth/") ||
+    pathname === "/vender" ||
+    pathname.startsWith("/vender/");
 
   useEffect(() => {
     if (isPublicRoute) return;
