@@ -24,6 +24,7 @@ import {
   Megaphone,
   Telescope,
   Bot,
+  Wallet,
 } from "lucide-react";
 
 import {
@@ -154,6 +155,11 @@ const menuGroups = [
         title: "Planificación",
         url: "/planificacion",
         icon: Calendar,
+      },
+      {
+        title: "Márgenes y Gastos",
+        url: "/expenses",
+        icon: Wallet,
       },
       {
         title: "Envíos",

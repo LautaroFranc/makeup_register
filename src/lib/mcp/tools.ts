@@ -1216,7 +1216,7 @@ export function registerTools(server: McpServer) {
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // upload_product_image — sube una imagen a Cloudinary y devuelve la URL
+  //— sube una imagen a Cloudinary y devuelve la URL
   // ─────────────────────────────────────────────────────────────────────────
   server.registerTool(
     "upload_product_image",
