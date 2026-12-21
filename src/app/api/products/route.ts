@@ -10,6 +10,11 @@ import Category from "@/models/Category";
 import Combo from "@/models/Combo";
 import slugify from "slugify";
 import { generateArgentineBarcode } from "@/lib/barcodeUtils";
+import {
+  getAppliedSearchTerms,
+  rankCategoriesBySearch,
+  rankProductsBySearch,
+} from "@/lib/smartSearch";
 
 // Conectar a la base de datos antes de manejar cualquier solicitud
 connectDB();
@@ -33,6 +38,74 @@ function createAccentInsensitiveRegex(value: string) {
     else pattern += escapeRegex(char);
   }
   return new RegExp(`^${pattern}$`, "i");
+}
+
+const PUBLIC_PRODUCT_SELECT =
+  "name description brand brandSlug image images attributes sections sellPrice wholesalePrice category barcode stock published hasDiscount discountPercentage discountedPrice discountStartDate discountEndDate views createdAt";
+
+function applyGlobalDiscountToProduct(product: any, globalDiscount: any) {
+  const productObj =
+    typeof product.toObject === "function" ? product.toObject() : { ...product };
+
+  if (productObj.hasDiscount && productObj.discountPercentage > 0) {
+    return productObj;
+  }
+
+  if (globalDiscount) {
+    const now = new Date();
+    const isWithinDateRange =
+      !globalDiscount.endDate || new Date(globalDiscount.endDate) >= now;
+
+    if (isWithinDateRange) {
+      const excludedProducts = (globalDiscount.excludedProducts || []).map(String);
+      const excludedCategories = (globalDiscount.excludedCategories || []).map(String);
+      const isExcluded =
+        excludedProducts.includes(String(productObj._id)) ||
+        excludedCategories.includes(String(productObj.category));
+
+      if (!isExcluded) {
+        const sellPrice = parseFloat(productObj.sellPrice);
+        const discountedPrice =
+          sellPrice * (1 - globalDiscount.discountPercentage / 100);
+
+        return {
+          ...productObj,
+          hasDiscount: true,
+          discountPercentage: globalDiscount.discountPercentage,
+          discountedPrice: discountedPrice.toFixed(2),
+          discountStartDate: globalDiscount.startDate,
+          discountEndDate: globalDiscount.endDate,
+          isGlobalDiscount: true,
+        };
+      }
+    }
+  }
+
+  return productObj;
+}
+
+function mapComboToPublicItem(c: any) {
+  return {
+    _id: c._id.toString(),
+    name: c.name,
+    description: c.description || "",
+    brand: "",
+    image: c.image || (c.images && c.images.length > 0 ? c.images[0] : ""),
+    images: c.images || [],
+    sellPrice: c.comboPrice.toString(),
+    wholesalePrice: c.comboPrice.toString(),
+    category: "Combos",
+    barcode: "COMBO",
+    stock: 999,
+    published: true,
+    hasDiscount: c.savings > 0,
+    discountPercentage:
+      c.totalNormalPrice > 0
+        ? Math.round((c.savings / c.totalNormalPrice) * 100)
+        : 0,
+    discountedPrice: c.comboPrice.toString(),
+    isCombo: true,
+  };
 }
 
 async function generateUniqueProductCode(prefix = "P") {
@@ -69,20 +142,32 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const user = await Users.findOne({ slug });
+    let user = await Users.findOne({ slug });
+    let scopedStoreId: string | null = null;
+
+    if (!user) {
+      const storeBySlug = await Store.findOne({ slug, isActive: true });
+      if (storeBySlug) {
+        user = await Users.findById(storeBySlug.user);
+        scopedStoreId = String(storeBySlug._id);
+      }
+    }
 
     if (!user) {
       return NextResponse.json(
-        { success: false, error: "Usuario no encontrado con ese slug" },
+        { success: false, error: "Usuario o tienda no encontrada con ese slug" },
         { status: 404 }
       );
     }
 
-    // Construir filtros de consulta
-    const query: any = {
+    // Construir filtros base (sin el texto libre de búsqueda)
+    const baseFilterQuery: any = {
       user: user._id,
       published: true, // Solo productos publicados para endpoint público
     };
+    if (scopedStoreId) {
+      baseFilterQuery.store = scopedStoreId;
+    }
 
     // Filtro de categoría
     if (category && category !== "all") {
@@ -96,9 +181,9 @@ export async function GET(req: NextRequest) {
       );
 
       if (matchedCategory) {
-        query.category = matchedCategory.name;
+        baseFilterQuery.category = matchedCategory.name;
       } else {
-        query.category = category; // fallback al string original
+        baseFilterQuery.category = category; // fallback al string original
       }
     }
 
@@ -107,20 +192,20 @@ export async function GET(req: NextRequest) {
     if (brand && brand !== "all") {
       const targetBrandSlug = slugify(brand, { lower: true, strict: true });
       if (targetBrandSlug) {
-        query.brandSlug = targetBrandSlug;
+        baseFilterQuery.brandSlug = targetBrandSlug;
       }
     }
 
     // Filtro de preocupación / necesidad (cabello dañado, con frizz, etc.)
     if (preocupacion && preocupacion !== "all") {
-      query["attributes.preocupacion"] = {
+      baseFilterQuery["attributes.preocupacion"] = {
         $regex: createAccentInsensitiveRegex(preocupacion),
       };
     }
 
     // Filtro genérico por clave y valor de atributo (ej: attribute=aroma&value=lavanda)
     if (attribute && attributeValue && attributeValue !== "all") {
-      query[`attributes.${attribute.trim()}`] = {
+      baseFilterQuery[`attributes.${attribute.trim()}`] = {
         $regex: createAccentInsensitiveRegex(attributeValue),
       };
     }
@@ -130,7 +215,7 @@ export async function GET(req: NextRequest) {
       if (key.startsWith("attr_") && val && val !== "all") {
         const attrName = key.replace("attr_", "").trim();
         if (attrName) {
-          query[`attributes.${attrName}`] = {
+          baseFilterQuery[`attributes.${attrName}`] = {
             $regex: createAccentInsensitiveRegex(val),
           };
         }
@@ -141,26 +226,15 @@ export async function GET(req: NextRequest) {
     if (stockFilter) {
       switch (stockFilter) {
         case "in-stock":
-          query.stock = { $gt: 0 };
+          baseFilterQuery.stock = { $gt: 0 };
           break;
         case "low-stock":
-          query.stock = { $gt: 0, $lte: 5 };
+          baseFilterQuery.stock = { $gt: 0, $lte: 5 };
           break;
         case "out-of-stock":
-          query.stock = 0;
+          baseFilterQuery.stock = 0;
           break;
       }
-    }
-
-    // Filtro de búsqueda
-    if (search) {
-      query.$or = [
-        { name: { $regex: search, $options: "i" } },
-        { description: { $regex: search, $options: "i" } },
-        { category: { $regex: search, $options: "i" } },
-        { brand: { $regex: search, $options: "i" } },
-        { "attributes.preocupacion": { $regex: search, $options: "i" } },
-      ];
     }
 
     // Filtro por rango de precios (sellPrice es string)
@@ -176,25 +250,31 @@ export async function GET(req: NextRequest) {
       });
     }
     if (priceFilters.length) {
-      query.$and = [...(query.$and || []), ...priceFilters];
+      baseFilterQuery.$and = [...(baseFilterQuery.$and || []), ...priceFilters];
     }
 
-    const isCombosCategory = category?.toLowerCase() === "combos" || category?.toLowerCase() === "combo";
+    const query: any = { ...baseFilterQuery };
+    const trimmedSearch = (search || "").trim();
 
-    // Obtener productos con filtros y paginación
-    let products = [];
-    if (!isCombosCategory) {
-      products = await Product.find(query)
-        .sort({ createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .select(
-          "name description image images attributes sections sellPrice wholesalePrice category barcode stock published hasDiscount discountPercentage discountedPrice discountStartDate discountEndDate"
-        );
+    // Filtro de búsqueda exacta (tolerante a caracteres especiales)
+    if (trimmedSearch) {
+      const safeRegex = new RegExp(escapeRegex(trimmedSearch), "i");
+      query.$or = [
+        { name: safeRegex },
+        { description: safeRegex },
+        { category: safeRegex },
+        { brand: safeRegex },
+        { "attributes.preocupacion": safeRegex },
+      ];
     }
+
+    const isCombosCategory =
+      category?.toLowerCase() === "combos" || category?.toLowerCase() === "combo";
 
     // Obtener la tienda activa del usuario para aplicar descuento global
-    const store = await Store.findOne({ user: user._id, isActive: true });
+    const store = scopedStoreId
+      ? await Store.findById(scopedStoreId)
+      : await Store.findOne({ user: user._id, isActive: true });
 
     // Obtener el descuento global activo si existe
     let globalDiscount = null;
@@ -206,39 +286,19 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Aplicar descuento global a productos que no tienen descuento individual
-    const productsWithDiscount = products.map((product) => {
-      const productObj = product.toObject();
+    // Obtener productos exactos con filtros y paginación
+    let products: any[] = [];
+    if (!isCombosCategory) {
+      products = await Product.find(query)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .select(PUBLIC_PRODUCT_SELECT);
+    }
 
-      // Si el producto ya tiene descuento individual, no aplicar el global
-      if (productObj.hasDiscount && productObj.discountPercentage > 0) {
-        return productObj;
-      }
-
-      // Si hay descuento global activo, aplicarlo
-      if (globalDiscount) {
-        const now = new Date();
-        const isWithinDateRange =
-          (!globalDiscount.endDate || new Date(globalDiscount.endDate) >= now);
-
-        if (isWithinDateRange) {
-          const sellPrice = parseFloat(productObj.sellPrice);
-          const discountedPrice = sellPrice * (1 - globalDiscount.discountPercentage / 100);
-
-          return {
-            ...productObj,
-            hasDiscount: true,
-            discountPercentage: globalDiscount.discountPercentage,
-            discountedPrice: discountedPrice.toFixed(2),
-            discountStartDate: globalDiscount.startDate,
-            discountEndDate: globalDiscount.endDate,
-            isGlobalDiscount: true,
-          };
-        }
-      }
-
-      return productObj;
-    });
+    let productsWithDiscount = products.map((product) =>
+      applyGlobalDiscountToProduct(product, globalDiscount)
+    );
 
     // --- INTEGRACIÓN DE COMBOS ---
     let totalProducts = 0;
@@ -246,65 +306,295 @@ export async function GET(req: NextRequest) {
       totalProducts = await Product.countDocuments(query);
     }
 
-    // Fetch combos if category is 'combos' OR if there's a search term
-    if (isCombosCategory || search) {
+    const now = new Date();
+    const baseComboQuery: any = {
+      user: user._id,
+      published: true,
+      isActive: true,
+      $and: [
+        {
+          $or: [
+            { startDate: { $exists: false } },
+            { startDate: null },
+            { startDate: { $lte: now } },
+          ],
+        },
+        {
+          $or: [
+            { endDate: { $exists: false } },
+            { endDate: null },
+            { endDate: { $gte: now } },
+          ],
+        },
+      ],
+    };
+
+    if (isCombosCategory || trimmedSearch) {
       const comboQuery: any = {
-        user: user._id,
-        published: true,
-        isActive: true,
+        ...baseComboQuery,
+        $and: [...baseComboQuery.$and],
       };
 
-      const now = new Date();
-      comboQuery.$and = [
-        { $or: [{ startDate: { $exists: false } }, { startDate: null }, { startDate: { $lte: now } }] },
-        { $or: [{ endDate: { $exists: false } }, { endDate: null }, { endDate: { $gte: now } }] },
-      ];
-
-      if (search) {
+      if (trimmedSearch) {
+        const safeRegex = new RegExp(escapeRegex(trimmedSearch), "i");
         comboQuery.$and.push({
-          $or: [
-            { name: { $regex: search, $options: "i" } },
-            { description: { $regex: search, $options: "i" } },
-          ],
+          $or: [{ name: safeRegex }, { description: safeRegex }],
         });
       }
 
       const comboQueryBuilder = Combo.find(comboQuery).sort({ createdAt: -1 });
-      
+
       if (isCombosCategory) {
         comboQueryBuilder.skip(skip).limit(limit);
-        totalProducts = await Combo.countDocuments(comboQuery); // Override total products
+        totalProducts = await Combo.countDocuments(comboQuery);
       } else if (page === 1) {
-        // Only mix combos in the first page of search results to avoid duplication across pages
         comboQueryBuilder.limit(limit);
       } else {
-        comboQueryBuilder.limit(0); 
+        comboQueryBuilder.limit(0);
       }
 
       const combosList = await comboQueryBuilder.exec();
-      const mappedCombos = combosList.map((c: any) => ({
-        _id: c._id.toString(),
-        name: c.name,
-        description: c.description || "",
-        image: c.image || (c.images && c.images.length > 0 ? c.images[0] : ""),
-        images: c.images || [],
-        sellPrice: c.comboPrice.toString(),
-        wholesalePrice: c.comboPrice.toString(),
-        category: "Combos",
-        barcode: "COMBO",
-        stock: 999,
-        published: true,
-        hasDiscount: c.savings > 0,
-        discountPercentage: c.totalNormalPrice > 0 ? Math.round((c.savings / c.totalNormalPrice) * 100) : 0,
-        discountedPrice: c.comboPrice.toString(),
-        isCombo: true
-      }));
+      const mappedCombos = combosList.map(mapComboToPublicItem);
 
-      // Prepend combos to the results
       productsWithDiscount.unshift(...mappedCombos);
-      
+
       if (!isCombosCategory && page === 1) {
         totalProducts += mappedCombos.length;
+      }
+    }
+
+    // --- BÚSQUEDA INTELIGENTE (SIMILARES + CATEGORÍA + PRODUCTOS DE INTERÉS) ---
+    let searchInsights: {
+      query: string;
+      matchType: "exact" | "similar" | "category" | "popular_fallback";
+      exactCount: number;
+      similarCount: number;
+      matchedCategories: any[];
+      relatedProducts: any[];
+      appliedTerms: string[];
+    } | null = null;
+
+    if (trimmedSearch && !isCombosCategory) {
+      const exactCount = totalProducts;
+      const appliedTerms = getAppliedSearchTerms(trimmedSearch);
+
+      const activeCategories = await Category.find({
+        user: user._id,
+        isActive: true,
+      })
+        .select("name slug description color icon productCount orden")
+        .sort({ orden: 1, name: 1 })
+        .lean();
+
+      const rankedCategories = rankCategoriesBySearch(
+        activeCategories as any[],
+        trimmedSearch
+      );
+      const matchedCategories = rankedCategories.slice(0, 5).map(({ category: cat, score }) => ({
+        _id: String((cat as any)._id),
+        name: cat.name,
+        slug: cat.slug || slugify(String(cat.name), { lower: true, strict: true }),
+        description: cat.description || "",
+        color: cat.color || "#3B82F6",
+        icon: cat.icon || "📦",
+        productCount: (cat as any).productCount || 0,
+        relevanceScore: score,
+      }));
+
+      // Si ya hubo coincidencias exactas, igualmente sugerimos categorías y productos de interés
+      if (exactCount > 0) {
+        const shownIds = productsWithDiscount.map((p: any) => String(p._id));
+        const exactCategoryNames = Array.from(
+          new Set([
+            ...matchedCategories.map((c) => c.name),
+            ...productsWithDiscount
+              .map((p: any) => p.category)
+              .filter((c: string) => c && c !== "Combos"),
+          ])
+        );
+
+        let relatedRaw: any[] = [];
+        if (exactCategoryNames.length > 0) {
+          relatedRaw = await Product.find({
+            ...baseFilterQuery,
+            _id: { $nin: shownIds },
+            category: { $in: exactCategoryNames },
+            stock: { $gt: 0 },
+          })
+            .sort({ hasDiscount: -1, views: -1, createdAt: -1 })
+            .limit(8)
+            .select(PUBLIC_PRODUCT_SELECT);
+        }
+
+        searchInsights = {
+          query: trimmedSearch,
+          matchType: "exact",
+          exactCount,
+          similarCount: 0,
+          matchedCategories,
+          relatedProducts: relatedRaw.map((p) =>
+            applyGlobalDiscountToProduct(p, globalDiscount)
+          ),
+          appliedTerms,
+        };
+      } else {
+        // Sin match exacto: buscamos productos similares (sinónimos, fonética, typos, tokens)
+        const [candidateProducts, candidateCombos] = await Promise.all([
+          Product.find(baseFilterQuery)
+            .select(PUBLIC_PRODUCT_SELECT)
+            .lean(),
+          Combo.find(baseComboQuery).lean(),
+        ]);
+
+        const formattedCandidates = [
+          ...(candidateProducts as any[]).map((p) =>
+            applyGlobalDiscountToProduct(p, globalDiscount)
+          ),
+          ...(candidateCombos as any[]).map(mapComboToPublicItem),
+        ];
+
+        const scored = rankProductsBySearch(formattedCandidates, trimmedSearch);
+        const strongSimilar = scored
+          .filter((s) => s.matchedInPrimaryFields)
+          .map((s) => ({
+            ...s.item,
+            searchMatchType: "similar",
+            searchScore: s.score,
+          }));
+        const categoryOnlySimilar = scored
+          .filter((s) => !s.matchedInPrimaryFields)
+          .map((s) => ({
+            ...s.item,
+            searchMatchType: "category",
+            searchScore: s.score,
+          }));
+
+        if (strongSimilar.length > 0) {
+          totalProducts = strongSimilar.length;
+          productsWithDiscount = strongSimilar.slice(skip, skip + limit);
+
+          // Categorías inferidas de las categorías detectadas + de los productos similares encontrados
+          const categoryNamesForRelated = Array.from(
+            new Set([
+              ...matchedCategories.map((c) => c.name),
+              ...strongSimilar
+                .slice(0, 5)
+                .map((p: any) => p.category)
+                .filter((c: string) => c && c !== "Combos"),
+            ])
+          );
+
+          const finalMatchedCategories =
+            matchedCategories.length > 0
+              ? matchedCategories
+              : (activeCategories as any[])
+                  .filter((c) => categoryNamesForRelated.includes(c.name))
+                  .slice(0, 5)
+                  .map((c) => ({
+                    _id: String(c._id),
+                    name: c.name,
+                    slug: c.slug || slugify(String(c.name), { lower: true, strict: true }),
+                    description: c.description || "",
+                    color: c.color || "#3B82F6",
+                    icon: c.icon || "📦",
+                    productCount: c.productCount || 0,
+                  }));
+
+          const shownIds = new Set(
+            productsWithDiscount.map((p: any) => String(p._id))
+          );
+
+          const relatedProducts = formattedCandidates
+            .filter(
+              (p: any) =>
+                !shownIds.has(String(p._id)) &&
+                categoryNamesForRelated.includes(p.category)
+            )
+            .sort((a: any, b: any) => (b.stock || 0) - (a.stock || 0) || (b.views || 0) - (a.views || 0))
+            .slice(0, 8);
+
+          searchInsights = {
+            query: trimmedSearch,
+            matchType: "similar",
+            exactCount: 0,
+            similarCount: strongSimilar.length,
+            matchedCategories: finalMatchedCategories,
+            relatedProducts,
+            appliedTerms,
+          };
+        } else if (matchedCategories.length > 0 || categoryOnlySimilar.length > 0) {
+          // Sin productos similares directos, pero sí matcheó una categoría (ej: "Uñas")
+          const matchedCatNames = Array.from(
+            new Set([
+              ...matchedCategories.map((c) => c.name),
+              ...categoryOnlySimilar
+                .map((p: any) => p.category)
+                .filter((c: string) => c && c !== "Combos"),
+            ])
+          );
+
+          const categoryFallbackProducts = formattedCandidates
+            .filter((p: any) => matchedCatNames.includes(p.category))
+            .sort(
+              (a: any, b: any) =>
+                (b.stock > 0 ? 1 : 0) - (a.stock > 0 ? 1 : 0) ||
+                (b.hasDiscount ? 1 : 0) - (a.hasDiscount ? 1 : 0) ||
+                (b.views || 0) - (a.views || 0)
+            )
+            .map((p: any) => ({
+              ...p,
+              searchMatchType: "category",
+            }));
+
+          const finalMatchedCategories =
+            matchedCategories.length > 0
+              ? matchedCategories
+              : (activeCategories as any[])
+                  .filter((c) => matchedCatNames.includes(c.name))
+                  .slice(0, 5)
+                  .map((c) => ({
+                    _id: String(c._id),
+                    name: c.name,
+                    slug: c.slug || slugify(String(c.name), { lower: true, strict: true }),
+                    description: c.description || "",
+                    color: c.color || "#3B82F6",
+                    icon: c.icon || "📦",
+                    productCount: c.productCount || 0,
+                  }));
+
+          totalProducts = categoryFallbackProducts.length;
+          productsWithDiscount = categoryFallbackProducts.slice(skip, skip + limit);
+
+          searchInsights = {
+            query: trimmedSearch,
+            matchType: "category",
+            exactCount: 0,
+            similarCount: 0,
+            matchedCategories: finalMatchedCategories,
+            relatedProducts: categoryFallbackProducts.slice(0, 8),
+            appliedTerms,
+          };
+        } else {
+          // Ni similares ni categoría: ofrecemos productos populares/destacados como interés
+          const popularFallback = formattedCandidates
+            .filter((p: any) => (p.stock || 0) > 0)
+            .sort(
+              (a: any, b: any) =>
+                (b.hasDiscount ? 1 : 0) - (a.hasDiscount ? 1 : 0) ||
+                (b.views || 0) - (a.views || 0)
+            )
+            .slice(0, 8);
+
+          searchInsights = {
+            query: trimmedSearch,
+            matchType: "popular_fallback",
+            exactCount: 0,
+            similarCount: 0,
+            matchedCategories: [],
+            relatedProducts: popularFallback,
+            appliedTerms,
+          };
+        }
       }
     }
 
@@ -374,6 +664,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       products: productsWithDiscount,
+      ...(searchInsights ? { searchInsights } : {}),
       pagination: {
         currentPage: page,
         totalPages,
