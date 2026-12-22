@@ -35,6 +35,7 @@ import {
   Calculator,
   Loader2,
   Store as StoreIcon,
+  ShoppingCart,
 } from "lucide-react";
 import { formatToARS } from "@/lib/utils";
 import {
@@ -49,6 +50,7 @@ import { RestockVsSalesTab } from "@/components/expenses/RestockVsSalesTab";
 import { MarginCalculatorCard } from "@/components/expenses/MarginCalculatorCard";
 import { PurchaseFormDialog } from "@/components/expenses/PurchaseFormDialog";
 import { OperatingExpenseDialog } from "@/components/expenses/OperatingExpenseDialog";
+import { SupplierRestockTab } from "@/components/expenses/SupplierRestockTab";
 
 export default function ExpensesPage() {
   const { toast } = useToast();
@@ -631,7 +633,11 @@ export default function ExpensesPage() {
                 <Repeat className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
                 <span>Reposición ({summary?.restockVsSales?.length || 0})</span>
               </TabsTrigger>
-              <TabsTrigger value="calculator" className="gap-1.5 text-xs sm:text-sm py-2">
+              <TabsTrigger value="supplier-order" className="gap-1.5 text-xs sm:text-sm py-2">
+                <ShoppingCart className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+                <span>Pedido Proveedor</span>
+              </TabsTrigger>
+              <TabsTrigger value="calculator" className="col-span-2 sm:col-span-1 gap-1.5 text-xs sm:text-sm py-2">
                 <Calculator className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
                 <span>Calculadora</span>
               </TabsTrigger>
@@ -665,6 +671,12 @@ export default function ExpensesPage() {
 
             <TabsContent value="restock">
               <RestockVsSalesTab rows={summary?.restockVsSales || []} />
+            </TabsContent>
+
+            <TabsContent value="supplier-order">
+              {activeStoreId ? (
+                <SupplierRestockTab storeId={activeStoreId} />
+              ) : null}
             </TabsContent>
 
             <TabsContent value="calculator">

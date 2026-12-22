@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Copiloto de Proveedores</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="header-top">
+        <div>
+          <h1>Copiloto Proveedores</h1>
+          <p id="connection-status" class="status-badge offline">Sin conectar</p>
+        </div>
+        <button id="toggle-settings-btn" class="btn-icon" title="Configuración">
+          ⚙
+        </button>
+      </div>
+
+      <nav class="tabs" id="main-tabs">
+        <button class="tab active" data-tab="cart-sync">Carrito → App</button>
+        <button class="tab" data-tab="restock">Reposición</button>
+        <button class="tab" data-tab="capture">Capturar / Config</button>
+      </nav>
+    </header>
+
+    <main class="container">
+      <!-- Panel de Conexión -->
+      <section id="settings-panel" class="card hidden">
+        <h2>Conexión con tu Panel</h2>
+        <div class="field">
+          <label for="api-base">URL de tu sistema</label>
+          <input
+            id="api-base"
+            type="url"
+            placeholder="http://localhost:3000"
+            value="http://localhost:3000"
+          />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="login-email">Email</label>
+            <input id="login-email" type="email" placeholder="tu@email.com" />
+          </div>
+          <div class="field">
+            <label for="login-pass">Contraseña</label>
+            <input id="login-pass" type="password" placeholder="••••••" />
+          </div>
+        </div>
+        <div class="actions">
+          <button id="login-btn" class="btn-primary">Iniciar sesión</button>
+          <button id="logout-btn" class="btn-secondary hidden">Cerrar sesión</button>
+        </div>
+        <div id="store-selector-wrap" class="field hidden">
+          <label for="store-select">Tienda destino</label>
+          <select id="store-select"></select>
+        </div>
+      </section>
+
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB 1: CARRITO -> APP (Fase 2) -->
+      <section id="tab-cart-sync" class="tab-content active">
+        <div class="card">
+          <p class="hint">
+            Abrí el carrito en la web de tu proveedor y leelo en 1 clic para
+            reponer stock, crear productos nuevos y registrar el gasto.
+          </p>
+          <button id="read-cart-btn" class="btn-primary full">
+            Leer Carrito de esta Pestaña
+          </button>
+        </div>
+
+        <div id="cart-results" class="hidden">
+          <div class="card">
+            <div class="field-row">
+              <div class="field">
+                <label for="sync-supplier">Proveedor</label>
+                <input id="sync-supplier" type="text" placeholder="Nombre del proveedor" />
+              </div>
+              <div class="field">
+                <label for="sync-date">Fecha</label>
+                <input id="sync-date" type="date" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="sync-shipping">Costo Envío ($)</label>
+                <input id="sync-shipping" type="number" min="0" step="0.01" value="0" />
+              </div>
+              <div class="field">
+                <label for="sync-commission">Comisión ($)</label>
+                <input id="sync-commission" type="number" min="0" step="0.01" value="0" />
+              </div>
+            </div>
+          </div>
+
+          <div id="cart-items-list" class="items-stack"></div>
+
+          <div class="card summary-bar">
+            <div id="cart-summary-text" class="summary-text">0 ítems</div>
+            <button id="commit-cart-btn" class="btn-success full">
+              Confirmar y Sincronizar Todo
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: REPOSICIÓN -> CARRITO (Fase 3) -->
+      <section id="tab-restock" class="tab-content">
+        <div class="card">
+          <div class="header-top">
+            <div>
+              <h2>Lista Inteligente de Reposición</h2>
+              <p class="hint">Basada en ventas de los últimos 30 días y stock actual.</p>
+            </div>
+            <button id="refresh-restock-btn" class="btn-secondary">Actualizar</button>
+          </div>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="filter-domain-only" />
+            Solo productos vinculados a este dominio
+          </label>
+        </div>
+
+        <div id="restock-list" class="items-stack"></div>
+
+        <div id="restock-actions" class="card hidden">
+          <button id="push-to-cart-btn" class="btn-primary full">
+            Cargar Seleccionados al Carrito del Proveedor
+          </button>
+          <div id="push-results" class="push-results hidden"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CAPTURAR PRODUCTO INDIVIDUAL & SELECTORES -->
+      <section id="tab-capture" class="tab-content">
+        <div class="card">
+          <h2>Capturar Producto de esta Pestaña</h2>
+          <p class="hint">
+            Navegá la ficha de cualquier producto nuevo en el proveedor y capturalo directo.
+          </p>
+          <button id="capture-product-btn" class="btn-primary full">
+            Capturar Producto Actual
+          </button>
+        </div>
+
+        <div id="captured-card" class="card hidden">
+          <div id="captured-preview" class="captured-preview"></div>
+          <div class="field">
+            <label for="cap-action">¿Qué hacer con este producto?</label>
+            <select id="cap-action">
+              <option value="create">Crear en mi catálogo ahora</option>
+              <option value="future">Guardar en Futuros Productos</option>
+              <option value="restock">Vincular y sumar stock a producto existente</option>
+            </select>
+          </div>
+          <div id="cap-existing-wrap" class="field hidden">
+            <label for="cap-existing-id">Producto existente a vincular</label>
+            <select id="cap-existing-id"></select>
+          </div>
+          <div class="field">
+            <label for="cap-name">Nombre</label>
+            <input id="cap-name" type="text" />
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="cap-qty">Cantidad</label>
+              <input id="cap-qty" type="number" min="1" value="1" />
+            </div>
+            <div class="field">
+              <label for="cap-cost">Costo ($)</label>
+              <input id="cap-cost" type="number" min="0" step="0.01" />
+            </div>
+          </div>
+          <div id="cap-new-fields" class="field-row">
+            <div class="field">
+              <label for="cap-category">Categoría</label>
+              <input id="cap-category" type="text" value="General" />
+            </div>
+            <div class="field">
+              <label for="cap-margin">Margen (%)</label>
+              <input id="cap-margin" type="number" min="0" value="80" />
+            </div>
+          </div>
+          <button id="save-captured-btn" class="btn-success full">
+            Guardar en Mi Sistema
+          </button>
+        </div>
+
+        <div class="card">
+          <h2>Selectores CSS por Dominio (Opcional)</h2>
+          <p class="hint">
+            Si un proveedor usa una web propia que no es Tiendanube/Woo/Shopify,
+            podés indicar los selectores de su carrito.
+          </p>
+          <div class="field">
+            <label for="sel-domain">Dominio (ej: mayorista.com)</label>
+            <input id="sel-domain" type="text" placeholder="proveedor.com" />
+          </div>
+          <div class="field">
+            <label for="sel-row">Selector de cada fila del carrito</label>
+            <input id="sel-row" type="text" placeholder=".cart-row" />
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="sel-name">Selector nombre</label>
+              <input id="sel-name" type="text" placeholder=".product-title" />
+            </div>
+            <div class="field">
+              <label for="sel-price">Selector precio</label>
+              <input id="sel-price" type="text" placeholder=".price" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="sel-qty">Selector cantidad</label>
+              <input id="sel-qty" type="text" placeholder="input[type='number']" />
+            </div>
+            <div class="field">
+              <label class="checkbox-inline" style="margin-top: 20px">
+                <input id="sel-line-total" type="checkbox" />
+                Precio mostrado es subtotal
+              </label>
+            </div>
+          </div>
+          <button id="save-selectors-btn" class="btn-secondary full">
+            Guardar Selectores del Dominio
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

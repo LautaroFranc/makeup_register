@@ -21,16 +21,24 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Trash2, Loader2, PackagePlus } from "lucide-react";
+import { Plus, Trash2, Loader2, PackagePlus, Link2, Sparkles } from "lucide-react";
 import { formatToARS } from "@/lib/utils";
 import { CatalogProductOption, MerchandisePurchaseRecord } from "./types";
 
 interface ItemDraft {
-  productId: string; // "__custom__" for manual entry
+  productId: string; // "__custom__" for manual/new entry
   productName: string;
   productCode: string;
   quantity: string;
   unitCost: string;
+  createInCatalog: boolean;
+  category: string;
+  brand: string;
+  marginPercentage: string;
+  sellPrice: string;
+  supplierUrl: string;
+  imageUrl: string;
+  description: string;
 }
 
 interface PurchaseFormDialogProps {
@@ -38,6 +46,7 @@ interface PurchaseFormDialogProps {
   onOpenChange: (open: boolean) => void;
   storeId: string;
   catalogProducts: CatalogProductOption[];
+  categories?: string[];
   editingPurchase?: MerchandisePurchaseRecord | null;
   onSaved: () => void;
 }
@@ -65,6 +74,14 @@ const EMPTY_ITEM: ItemDraft = {
   productCode: "",
   quantity: "1",
   unitCost: "0",
+  createInCatalog: false,
+  category: "General",
+  brand: "",
+  marginPercentage: "80",
+  sellPrice: "0",
+  supplierUrl: "",
+  imageUrl: "",
+  description: "",
 };
 
 export function PurchaseFormDialog({
@@ -72,11 +89,13 @@ export function PurchaseFormDialog({
   onOpenChange,
   storeId,
   catalogProducts,
+  categories = [],
   editingPurchase,
   onSaved,
 }: PurchaseFormDialogProps) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
+  const [importingIdx, setImportingIdx] = useState<number | null>(null);
 
   const [purchaseDate, setPurchaseDate] = useState(todayInputValue());
   const [supplier, setSupplier] = useState("");
@@ -98,6 +117,7 @@ export function PurchaseFormDialog({
       setSupplier(editingPurchase.supplier || "");
       setItems(
         editingPurchase.items.map((it) => ({
+          ...EMPTY_ITEM,
           productId: it.productId || "__custom__",
           productName: it.productName,
           productCode: it.productCode || "",
@@ -115,7 +135,12 @@ export function PurchaseFormDialog({
     } else {
       setPurchaseDate(todayInputValue());
       setSupplier("");
-      setItems([{ ...EMPTY_ITEM }]);
+      setItems([
+        {
+          ...EMPTY_ITEM,
+          category: categories[0] || "General",
+        },
+      ]);
       setShippingCost("0");
       setCommissionCost("0");
       setOtherCosts("0");
@@ -125,7 +150,8 @@ export function PurchaseFormDialog({
       setUpdateBuyPrice(false);
     }
     setProductFilter("");
-  }, [open, editingPurchase]);
+    setImportingIdx(null);
+  }, [open, editingPurchase, categories]);
 
   const filteredProducts = useMemo(() => {
     const q = productFilter.trim().toLowerCase();
@@ -152,12 +178,22 @@ export function PurchaseFormDialog({
     };
   }, [items, shippingCost, commissionCost, otherCosts]);
 
+  const computeSellFromMargin = (costStr: string, marginStr: string) => {
+    const cost = Math.max(0, parseFloat(costStr) || 0);
+    const margin = Math.max(0, parseFloat(marginStr) || 0);
+    return (cost * (1 + margin / 100)).toFixed(2);
+  };
+
   const handleSelectProduct = (idx: number, selectedId: string) => {
     setItems((prev) =>
       prev.map((item, i) => {
         if (i !== idx) return item;
         if (selectedId === "__custom__") {
-          return { ...item, productId: "__custom__", productCode: "" };
+          return {
+            ...item,
+            productId: "__custom__",
+            productCode: "",
+          };
         }
         const prod = catalogProducts.find((p) => p._id === selectedId);
         if (!prod) return item;
@@ -166,6 +202,7 @@ export function PurchaseFormDialog({
           productId: prod._id,
           productName: prod.name,
           productCode: prod.code || "",
+          createInCatalog: false,
           unitCost:
             parseFloat(prod.buyPrice) > 0 ? prod.buyPrice : item.unitCost,
         };
@@ -173,22 +210,111 @@ export function PurchaseFormDialog({
     );
   };
 
-  const updateItemField = (
+  const updateItemField = <K extends keyof ItemDraft>(
     idx: number,
-    field: keyof ItemDraft,
-    value: string
+    field: K,
+    value: ItemDraft[K]
   ) => {
     setItems((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, [field]: value } : item))
+      prev.map((item, i) => {
+        if (i !== idx) return item;
+        const next = { ...item, [field]: value };
+        if (field === "unitCost" || field === "marginPercentage") {
+          next.sellPrice = computeSellFromMargin(
+            field === "unitCost" ? String(value) : next.unitCost,
+            field === "marginPercentage" ? String(value) : next.marginPercentage
+          );
+        }
+        return next;
+      })
     );
   };
 
+  const handleImportFromUrl = async (idx: number) => {
+    const target = items[idx];
+    if (!target?.supplierUrl.trim()) {
+      toast({
+        title: "Pegá un link primero",
+        description: "Ingresá la URL del producto en la web del proveedor.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const token = localStorage.getItem("token");
+    if (!token) return;
+
+    try {
+      setImportingIdx(idx);
+      const res = await fetch("/api/supplier-sync/import-url", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ url: target.supplierUrl.trim() }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast({
+          title: "No se pudo leer el link",
+          description: data.error || "Completá los datos manualmente o usá la Extensión.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const p = data.product;
+      setItems((prev) =>
+        prev.map((it, i) => {
+          if (i !== idx) return it;
+          const nextCost = p.unitCost > 0 ? String(p.unitCost) : it.unitCost;
+          return {
+            ...it,
+            productName: p.name || it.productName,
+            brand: p.brand || it.brand,
+            unitCost: nextCost,
+            sellPrice: computeSellFromMargin(nextCost, it.marginPercentage),
+            imageUrl: p.imageUrl || it.imageUrl,
+            description: p.description || it.description,
+            productCode: p.sku || it.productCode,
+            supplierUrl: p.productUrl || it.supplierUrl,
+            createInCatalog: true,
+          };
+        })
+      );
+
+      if (!supplier && p.supplierDomain) {
+        setSupplier(p.supplierDomain);
+      }
+
+      toast({
+        title: "Datos importados del proveedor",
+        description: "Revisá categoría, margen y guardá la compra.",
+      });
+    } catch {
+      toast({
+        title: "Error de conexión",
+        description: "No se pudo consultar el link del proveedor.",
+        variant: "destructive",
+      });
+    } finally {
+      setImportingIdx(null);
+    }
+  };
+
   const addItemRow = () => {
-    setItems((prev) => [...prev, { ...EMPTY_ITEM }]);
+    setItems((prev) => [
+      ...prev,
+      { ...EMPTY_ITEM, category: categories[0] || "General" },
+    ]);
   };
 
   const removeItemRow = (idx: number) => {
-    setItems((prev) => (prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev));
+    setItems((prev) =>
+      prev.length > 1 ? prev.filter((_, i) => i !== idx) : prev
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -196,15 +322,7 @@ export function PurchaseFormDialog({
     const token = localStorage.getItem("token");
     if (!token) return;
 
-    const preparedItems = items.map((it) => ({
-      productId: it.productId !== "__custom__" ? it.productId : undefined,
-      productName: it.productName.trim(),
-      productCode: it.productCode.trim(),
-      quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
-      unitCost: Math.max(0, parseFloat(it.unitCost) || 0),
-    }));
-
-    if (preparedItems.some((it) => !it.productName)) {
+    if (items.some((it) => !it.productName.trim())) {
       toast({
         title: "Faltan datos",
         description: "Seleccioná o escribí el nombre de cada producto.",
@@ -213,9 +331,105 @@ export function PurchaseFormDialog({
       return;
     }
 
+    const isEditing = Boolean(editingPurchase?._id);
+    const hasNewCatalogItems =
+      !isEditing &&
+      items.some((it) => it.productId === "__custom__" && it.createInCatalog);
+
     try {
       setSaving(true);
-      const isEditing = Boolean(editingPurchase?._id);
+
+      if (hasNewCatalogItems) {
+        // Flujo unificado: crea productos nuevos + repone existentes + registra compra
+        const commitItems = items.map((it) => {
+          const isNew = it.productId === "__custom__" && it.createInCatalog;
+          if (it.productId !== "__custom__") {
+            return {
+              action: "restock" as const,
+              productId: it.productId,
+              name: it.productName.trim(),
+              quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
+              unitCost: Math.max(0, parseFloat(it.unitCost) || 0),
+              updateBuyPrice,
+            };
+          }
+          return {
+            action: isNew ? ("create" as const) : ("restock" as const),
+            name: it.productName.trim(),
+            quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
+            unitCost: Math.max(0, parseFloat(it.unitCost) || 0),
+            sellPrice: Math.max(0, parseFloat(it.sellPrice) || 0),
+            marginPercentage: Math.max(0, parseFloat(it.marginPercentage) || 0),
+            category: it.category || "General",
+            brand: it.brand || "",
+            description: it.description || "",
+            imageUrl: it.imageUrl || "",
+            productUrl: it.supplierUrl || "",
+            sku: it.productCode || "",
+          };
+        });
+
+        // If user also kept unlinked manual items alongside new catalog items, create purchase via commit only if all are linked/created
+        if (
+          commitItems.some((c) => c.action === "restock" && !c.productId)
+        ) {
+          toast({
+            title: "Vinculá o creá en catálogo",
+            description:
+              "Marcá 'Crear en catálogo' en los ítems nuevos o vinculalos a un producto existente.",
+            variant: "destructive",
+          });
+          setSaving(false);
+          return;
+        }
+
+        const res = await fetch("/api/supplier-sync/commit", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            storeId,
+            purchaseDate,
+            supplierName: supplier || "Proveedor",
+            items: commitItems,
+            shippingCost: parseFloat(shippingCost) || 0,
+            commissionCost: parseFloat(commissionCost) || 0,
+            otherCosts: parseFloat(otherCosts) || 0,
+            otherCostsDetail,
+            notes,
+            updateBuyPrice,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          toast({
+            title: "No se pudo guardar",
+            description: data.error || "Revisá los datos e intentá de nuevo.",
+            variant: "destructive",
+          });
+          return;
+        }
+
+        toast({
+          title: "Compra + Alta completada",
+          description: `Se crearon ${data.summary?.createdCount || 0} producto(s) nuevos y se registró la compra.`,
+        });
+        onSaved();
+        onOpenChange(false);
+        return;
+      }
+
+      const preparedItems = items.map((it) => ({
+        productId: it.productId !== "__custom__" ? it.productId : undefined,
+        productName: it.productName.trim(),
+        productCode: it.productCode.trim(),
+        quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
+        unitCost: Math.max(0, parseFloat(it.unitCost) || 0),
+      }));
+
       const res = await fetch("/api/expenses/purchases", {
         method: isEditing ? "PUT" : "POST",
         headers: {
@@ -278,8 +492,8 @@ export function PurchaseFormDialog({
               : "Registrar Compra de Mercadería"}
           </DialogTitle>
           <DialogDescription>
-            Cargá los productos repuestos, fecha, costo unitario y gastos
-            asociados (envío, comisión, embalaje).
+            Cargá los productos repuestos, o creá productos nuevos directo en
+            tu catálogo pegando el link del proveedor.
           </DialogDescription>
         </DialogHeader>
 
@@ -314,8 +528,7 @@ export function PurchaseFormDialog({
                   Productos comprados
                 </h4>
                 <p className="text-xs text-gray-500">
-                  Vinculá productos del catálogo para llevar el contador de
-                  reposición y comparar contra ventas.
+                  Elegí existentes para sumar stock o creá productos nuevos al instante.
                 </p>
               </div>
               <Input
@@ -335,89 +548,219 @@ export function PurchaseFormDialog({
                 return (
                   <div
                     key={idx}
-                    className="grid grid-cols-2 gap-2.5 rounded-md border bg-white p-3 sm:grid-cols-12 items-end"
+                    className="space-y-3 rounded-md border bg-white p-3"
                   >
-                    <div className="col-span-2 sm:col-span-5 space-y-1">
-                      <Label className="text-xs">Producto del catálogo</Label>
-                      <Select
-                        value={item.productId}
-                        onValueChange={(val) => handleSelectProduct(idx, val)}
-                      >
-                        <SelectTrigger className="h-9 text-xs">
-                          <SelectValue placeholder="Elegir producto..." />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__custom__">
-                            + Producto manual (sin vincular)
-                          </SelectItem>
-                          {filteredProducts.map((p) => (
-                            <SelectItem key={p._id} value={p._id}>
-                              {p.name} {p.code ? `(${p.code})` : ""} — Stock:{" "}
-                              {p.stock}
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-12 items-end">
+                      <div className="col-span-2 sm:col-span-5 space-y-1">
+                        <Label className="text-xs">Producto del catálogo</Label>
+                        <Select
+                          value={item.productId}
+                          onValueChange={(val) => handleSelectProduct(idx, val)}
+                        >
+                          <SelectTrigger className="h-9 text-xs">
+                            <SelectValue placeholder="Elegir producto..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="__custom__">
+                              + Producto nuevo / manual
                             </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      {item.productId === "__custom__" && (
+                            {filteredProducts.map((p) => (
+                              <SelectItem key={p._id} value={p._id}>
+                                {p.name} {p.code ? `(${p.code})` : ""} — Stock:{" "}
+                                {p.stock}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {item.productId === "__custom__" && (
+                          <Input
+                            placeholder="Nombre del producto..."
+                            value={item.productName}
+                            onChange={(e) =>
+                              updateItemField(idx, "productName", e.target.value)
+                            }
+                            className="mt-1.5 h-8 text-xs"
+                            required
+                          />
+                        )}
+                      </div>
+
+                      <div className="col-span-1 sm:col-span-2 space-y-1">
+                        <Label className="text-xs">Cantidad</Label>
                         <Input
-                          placeholder="Nombre del producto..."
-                          value={item.productName}
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={item.quantity}
                           onChange={(e) =>
-                            updateItemField(idx, "productName", e.target.value)
+                            updateItemField(idx, "quantity", e.target.value)
                           }
-                          className="mt-1.5 h-8 text-xs"
+                          className="h-9 text-xs"
                           required
                         />
-                      )}
+                      </div>
+
+                      <div className="col-span-1 sm:col-span-3 space-y-1">
+                        <Label className="text-xs">Costo unitario ($)</Label>
+                        <Input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={item.unitCost}
+                          onChange={(e) =>
+                            updateItemField(idx, "unitCost", e.target.value)
+                          }
+                          className="h-9 text-xs"
+                          required
+                        />
+                      </div>
+
+                      <div className="col-span-2 sm:col-span-2 flex items-center justify-between gap-2 pb-1">
+                        <span className="text-xs font-semibold text-gray-700">
+                          {formatToARS(lineSubtotal)}
+                        </span>
+                        {items.length > 1 && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-red-500 hover:bg-red-50 hover:text-red-700"
+                            onClick={() => removeItemRow(idx)}
+                            title="Quitar fila"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="col-span-1 sm:col-span-2 space-y-1">
-                      <Label className="text-xs">Cantidad</Label>
-                      <Input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={item.quantity}
-                        onChange={(e) =>
-                          updateItemField(idx, "quantity", e.target.value)
-                        }
-                        className="h-9 text-xs"
-                        required
-                      />
-                    </div>
+                    {/* Opciones rápidas para dar de alta un producto nuevo directo */}
+                    {!editingPurchase && item.productId === "__custom__" && (
+                      <div className="rounded-md border border-indigo-100 bg-indigo-50/40 p-2.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 cursor-pointer text-xs font-medium text-indigo-950">
+                            <input
+                              type="checkbox"
+                              checked={item.createInCatalog}
+                              onChange={(e) =>
+                                updateItemField(
+                                  idx,
+                                  "createInCatalog",
+                                  e.target.checked
+                                )
+                              }
+                              className="h-4 w-4 rounded border-gray-300 text-indigo-600"
+                            />
+                            Crear automáticamente como producto nuevo en el catálogo
+                          </label>
+                        </div>
 
-                    <div className="col-span-1 sm:col-span-3 space-y-1">
-                      <Label className="text-xs">Costo unitario ($)</Label>
-                      <Input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={item.unitCost}
-                        onChange={(e) =>
-                          updateItemField(idx, "unitCost", e.target.value)
-                        }
-                        className="h-9 text-xs"
-                        required
-                      />
-                    </div>
+                        {item.createInCatalog && (
+                          <div className="space-y-2 pt-1">
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <div className="relative flex-1">
+                                <Link2 className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-gray-400" />
+                                <Input
+                                  placeholder="Pegar URL del producto en el proveedor (opcional)..."
+                                  value={item.supplierUrl}
+                                  onChange={(e) =>
+                                    updateItemField(
+                                      idx,
+                                      "supplierUrl",
+                                      e.target.value
+                                    )
+                                  }
+                                  className="h-8 pl-8 bg-white text-xs"
+                                />
+                              </div>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={importingIdx === idx}
+                                onClick={() => handleImportFromUrl(idx)}
+                                className="h-8 gap-1.5 bg-white text-xs shrink-0"
+                              >
+                                {importingIdx === idx ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                                )}
+                                Leer desde Link
+                              </Button>
+                            </div>
 
-                    <div className="col-span-2 sm:col-span-2 flex items-center justify-between gap-2 pb-1">
-                      <span className="text-xs font-semibold text-gray-700">
-                        {formatToARS(lineSubtotal)}
-                      </span>
-                      {items.length > 1 && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          className="h-7 w-7 text-red-500 hover:bg-red-50 hover:text-red-700"
-                          onClick={() => removeItemRow(idx)}
-                          title="Quitar fila"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      )}
-                    </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              <div className="space-y-1">
+                                <Label className="text-[11px]">Categoría</Label>
+                                <Input
+                                  list={`cat-list-${idx}`}
+                                  value={item.category}
+                                  onChange={(e) =>
+                                    updateItemField(idx, "category", e.target.value)
+                                  }
+                                  placeholder="Categoría"
+                                  className="h-8 bg-white text-xs"
+                                />
+                                <datalist id={`cat-list-${idx}`}>
+                                  {categories.map((c) => (
+                                    <option key={c} value={c} />
+                                  ))}
+                                </datalist>
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label className="text-[11px]">Marca</Label>
+                                <Input
+                                  value={item.brand}
+                                  onChange={(e) =>
+                                    updateItemField(idx, "brand", e.target.value)
+                                  }
+                                  placeholder="Opcional"
+                                  className="h-8 bg-white text-xs"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label className="text-[11px]">Margen (%)</Label>
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  value={item.marginPercentage}
+                                  onChange={(e) =>
+                                    updateItemField(
+                                      idx,
+                                      "marginPercentage",
+                                      e.target.value
+                                    )
+                                  }
+                                  className="h-8 bg-white text-xs"
+                                />
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label className="text-[11px]">Precio Venta ($)</Label>
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={item.sellPrice}
+                                  onChange={(e) =>
+                                    updateItemField(
+                                      idx,
+                                      "sellPrice",
+                                      e.target.value
+                                    )
+                                  }
+                                  className="h-8 bg-white text-xs font-semibold"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

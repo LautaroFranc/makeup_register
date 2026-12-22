@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Makeup Register — Copiloto de Proveedores",
+  "version": "1.0.0",
+  "description": "Sincroniza el carrito del proveedor con tu inventario, repone stock y crea productos nuevos en 1 clic.",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Abrir Copiloto de Proveedores"
+  }
+}

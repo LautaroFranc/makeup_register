@@ -34,6 +34,13 @@ export interface IProduct extends Document {
   discountStartDate?: Date; // Fecha de inicio del descuento
   discountEndDate?: Date; // Fecha de fin del descuento
   views: number; // Contador de visitas públicas al producto (usado por /api/analytics)
+  // Vínculo con proveedor para reposición y sincronización de carrito
+  supplierName?: string;
+  supplierDomain?: string;
+  supplierProductUrl?: string;
+  supplierSku?: string;
+  supplierVariantId?: string;
+  lastSupplierPrice?: string;
 }
 
 const ProductSchema: Schema<IProduct> = new Schema(
@@ -142,9 +149,42 @@ const ProductSchema: Schema<IProduct> = new Schema(
       default: 0,
       min: 0,
     },
+    supplierName: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    supplierDomain: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      default: "",
+    },
+    supplierProductUrl: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    supplierSku: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    supplierVariantId: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    lastSupplierPrice: {
+      type: String,
+      default: "",
+    },
   },
   { timestamps: true }
 );
+
+ProductSchema.index({ user: 1, store: 1, supplierDomain: 1 });
+ProductSchema.index({ user: 1, store: 1, supplierSku: 1 });
 
 // Normaliza la marca para poder filtrar sin depender de tildes ni mayúsculas.
 // A diferencia de Category.slug, se regenera en cada save: la marca no es
