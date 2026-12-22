@@ -1,0 +1,272 @@
+import cloudinary from "@/config/cloudinary";
+import Product from "@/models/Product";
+import SaleProduct from "@/models/SaleProduct";
+import MerchandisePurchase from "@/models/MerchandisePurchase";
+import { parseMoney, round2 } from "@/lib/expensesHelpers";
+
+/** Extracts normalized hostname without www. */
+export function extractDomain(rawUrl?: string): string {
+  const input = (rawUrl || "").trim();
+  if (!input) return "";
+  try {
+    const withProto = /^https?:\/\//i.test(input) ? input : `https://${input}`;
+    const u = new URL(withProto);
+    return u.hostname.replace(/^www\./i, "").toLowerCase();
+  } catch {
+    return input
+      .replace(/^https?:\/\//i, "")
+      .replace(/^www\./i, "")
+      .split("/")[0]
+      .toLowerCase();
+  }
+}
+
+/** Strips query/hash noise so product URLs match cleanly across visits. */
+export function canonicalizeProductUrl(rawUrl?: string): string {
+  const input = (rawUrl || "").trim();
+  if (!input) return "";
+  try {
+    const withProto = /^https?:\/\//i.test(input) ? input : `https://${input}`;
+    const u = new URL(withProto);
+    const cleanPath = u.pathname.replace(/\/+$/, "");
+    return `${u.protocol}//${u.hostname.replace(/^www\./i, "").toLowerCase()}${cleanPath}`;
+  } catch {
+    return input.split("?")[0].split("#")[0].replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+/** Generates next sequential product code (same prefix logic as /api/products). */
+export async function generateNextProductCode(prefix = "P"): Promise<string> {
+  const lastProduct = await Product.findOne().sort({ createdAt: -1 }).select("code").lean();
+  const lastCode = (lastProduct as any)?.code || `${prefix}99`;
+  const lastNumber = parseInt(String(lastCode).replace(prefix, ""), 10) || 99;
+  return `${prefix}${lastNumber + 1}`;
+}
+
+/**
+ * Uploads an external image URL to Cloudinary so catalog thumbnails stay valid
+ * even if the supplier later changes or blocks hotlinking.
+ */
+export async function uploadRemoteImageToCloudinary(
+  imageUrl?: string
+): Promise<string | null> {
+  const clean = (imageUrl || "").trim();
+  if (!clean || !/^https?:\/\//i.test(clean)) return null;
+
+  if (clean.includes("res.cloudinary.com")) {
+    return clean;
+  }
+
+  try {
+    if (
+      process.env.CLOUDINARY_CLOUD_NAME &&
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET
+    ) {
+      const uploaded = await cloudinary.uploader.upload(clean, {
+        folder: "products",
+        resource_type: "auto",
+      });
+      if (uploaded?.secure_url) return uploaded.secure_url;
+    }
+  } catch (err) {
+    console.warn("[supplierSync] Cloudinary remote upload failed, keeping URL:", err);
+  }
+
+  return clean;
+}
+
+export interface RestockSuggestion {
+  productId: string;
+  name: string;
+  code: string;
+  brand: string;
+  category: string;
+  image: string | null;
+  currentStock: number;
+  buyPrice: number;
+  sellPrice: number;
+  unitsSoldLookback: number;
+  dailyVelocity: number;
+  daysOfCoverage: number | null;
+  suggestedQty: number;
+  estimatedLineCost: number;
+  priority: "critico" | "alto" | "medio" | "ok";
+  needsRestock: boolean;
+  restockCount: number;
+  lastPurchaseDate: string | null;
+  supplierName: string;
+  supplierDomain: string;
+  supplierProductUrl: string;
+  supplierSku: string;
+  supplierVariantId: string;
+  lastSupplierPrice: number;
+}
+
+export interface ComputeRestockOptions {
+  userId: string;
+  storeId: string;
+  lookbackDays?: number;
+  targetCoverageDays?: number;
+  lowStockThreshold?: number;
+  domainFilter?: string;
+}
+
+/**
+ * Computes restock priority and suggested purchase quantities by combining
+ * recent sales velocity, current stock, and historical purchase frequency.
+ */
+export async function computeRestockSuggestions({
+  userId,
+  storeId,
+  lookbackDays = 30,
+  targetCoverageDays = 30,
+  lowStockThreshold = 5,
+  domainFilter = "",
+}: ComputeRestockOptions): Promise<RestockSuggestion[]> {
+  const safeLookback = Math.max(7, Math.min(365, lookbackDays));
+  const safeTarget = Math.max(7, Math.min(180, targetCoverageDays));
+  const fromDate = new Date(Date.now() - safeLookback * 86400000);
+
+  const productFilter: Record<string, unknown> = {
+    user: userId,
+    store: storeId,
+  };
+  const cleanDomain = extractDomain(domainFilter);
+  if (cleanDomain) {
+    productFilter.supplierDomain = cleanDomain;
+  }
+
+  const products = await Product.find(productFilter)
+    .select(
+      "_id name code brand category image images stock buyPrice sellPrice supplierName supplierDomain supplierProductUrl supplierSku supplierVariantId lastSupplierPrice"
+    )
+    .lean();
+
+  if (!products.length) return [];
+
+  const productIds = products.map((p: any) => String(p._id));
+
+  const [recentSales, purchases] = await Promise.all([
+    SaleProduct.find({
+      user: userId,
+      idProduct: { $in: productIds },
+      createdAt: { $gte: fromDate },
+    })
+      .select("idProduct stock")
+      .lean(),
+    MerchandisePurchase.find({
+      user: userId,
+      store: storeId,
+      "items.productId": { $in: productIds },
+    })
+      .select("purchaseDate items.productId")
+      .sort({ purchaseDate: -1 })
+      .lean(),
+  ]);
+
+  const soldByProduct = new Map<string, number>();
+  for (const s of recentSales as any[]) {
+    const pid = String(s.idProduct);
+    soldByProduct.set(pid, (soldByProduct.get(pid) || 0) + (Number(s.stock) || 0));
+  }
+
+  const purchaseStats = new Map<
+    string,
+    { count: number; lastDate: string | null }
+  >();
+  for (const pur of purchases as any[]) {
+    const pDate = pur.purchaseDate ? new Date(pur.purchaseDate).toISOString() : null;
+    const seen = new Set<string>();
+    for (const it of pur.items || []) {
+      const pid = it.productId ? String(it.productId) : "";
+      if (!pid || seen.has(pid)) continue;
+      seen.add(pid);
+      const prev = purchaseStats.get(pid) || { count: 0, lastDate: null };
+      purchaseStats.set(pid, {
+        count: prev.count + 1,
+        lastDate: prev.lastDate || pDate,
+      });
+    }
+  }
+
+  const suggestions: RestockSuggestion[] = (products as any[]).map((p) => {
+    const pid = String(p._id);
+    const currentStock = Number(p.stock) || 0;
+    const unitsSoldLookback = soldByProduct.get(pid) || 0;
+    const dailyVelocity = round2(unitsSoldLookback / safeLookback);
+    const daysOfCoverage =
+      dailyVelocity > 0 ? round2(currentStock / dailyVelocity) : null;
+
+    // Desired units to cover target days, or minimum buffer for slow-movers at low stock
+    const demandBasedQty =
+      dailyVelocity > 0
+        ? Math.ceil(dailyVelocity * safeTarget - currentStock)
+        : 0;
+    const floorBufferQty =
+      currentStock <= lowStockThreshold
+        ? Math.max(0, lowStockThreshold * 2 - currentStock)
+        : 0;
+    const suggestedQty = Math.max(0, demandBasedQty, floorBufferQty);
+
+    let priority: RestockSuggestion["priority"] = "ok";
+    if (
+      (currentStock === 0 && (unitsSoldLookback > 0 || (purchaseStats.get(pid)?.count || 0) > 0)) ||
+      (daysOfCoverage !== null && daysOfCoverage <= 5)
+    ) {
+      priority = "critico";
+    } else if (
+      currentStock <= lowStockThreshold ||
+      (daysOfCoverage !== null && daysOfCoverage <= 12)
+    ) {
+      priority = "alto";
+    } else if (daysOfCoverage !== null && daysOfCoverage <= 21) {
+      priority = "medio";
+    }
+
+    const buyPrice = parseMoney(p.buyPrice);
+    const lastSupplierPrice = parseMoney(p.lastSupplierPrice) || buyPrice;
+    const stats = purchaseStats.get(pid) || { count: 0, lastDate: null };
+
+    return {
+      productId: pid,
+      name: p.name || "",
+      code: p.code || "",
+      brand: p.brand || "",
+      category: p.category || "",
+      image: p.images?.[0] || p.image || null,
+      currentStock,
+      buyPrice: round2(buyPrice),
+      sellPrice: round2(parseMoney(p.sellPrice)),
+      unitsSoldLookback,
+      dailyVelocity,
+      daysOfCoverage,
+      suggestedQty,
+      estimatedLineCost: round2(suggestedQty * lastSupplierPrice),
+      priority,
+      needsRestock: priority !== "ok" && suggestedQty > 0,
+      restockCount: stats.count,
+      lastPurchaseDate: stats.lastDate,
+      supplierName: p.supplierName || "",
+      supplierDomain: p.supplierDomain || "",
+      supplierProductUrl: p.supplierProductUrl || "",
+      supplierSku: p.supplierSku || "",
+      supplierVariantId: p.supplierVariantId || "",
+      lastSupplierPrice: round2(lastSupplierPrice),
+    };
+  });
+
+  const priorityRank: Record<RestockSuggestion["priority"], number> = {
+    critico: 0,
+    alto: 1,
+    medio: 2,
+    ok: 3,
+  };
+
+  return suggestions.sort((a, b) => {
+    const diff = priorityRank[a.priority] - priorityRank[b.priority];
+    if (diff !== 0) return diff;
+    if (b.dailyVelocity !== a.dailyVelocity) return b.dailyVelocity - a.dailyVelocity;
+    return a.currentStock - b.currentStock;
+  });
+}
