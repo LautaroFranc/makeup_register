@@ -94,8 +94,18 @@
                 <input id="sync-commission" type="number" min="0" step="0.01" value="0" />
               </div>
             </div>
+            <div class="filter-bar">
+              <select id="cart-category-filter" aria-label="Filtrar carrito por categoría">
+                <option value="all">Todas las categorías</option>
+              </select>
+              <label class="checkbox-inline" style="white-space:nowrap">
+                <input type="checkbox" id="cart-group-by-cat" checked />
+                Agrupar
+              </label>
+            </div>
           </div>
 
+          <datalist id="ext-categories-datalist"></datalist>
           <div id="cart-items-list" class="items-stack"></div>
 
           <div class="card summary-bar">
@@ -121,6 +131,15 @@
             <input type="checkbox" id="filter-domain-only" />
             Solo productos vinculados a este dominio
           </label>
+          <div class="filter-bar" style="margin-top:8px">
+            <select id="restock-category-filter" aria-label="Filtrar reposición por categoría">
+              <option value="all">Todas las categorías</option>
+            </select>
+            <label class="checkbox-inline" style="white-space:nowrap">
+              <input type="checkbox" id="restock-group-by-cat" checked />
+              Agrupar
+            </label>
+          </div>
         </div>
 
         <div id="restock-list" class="items-stack"></div>
@@ -176,7 +195,7 @@
           <div id="cap-new-fields" class="field-row">
             <div class="field">
               <label for="cap-category">Categoría</label>
-              <input id="cap-category" type="text" value="General" />
+              <input id="cap-category" type="text" list="ext-categories-datalist" value="General" />
             </div>
             <div class="field">
               <label for="cap-margin">Margen (%)</label>

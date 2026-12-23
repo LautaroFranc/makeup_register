@@ -16,6 +16,8 @@ const state = {
   restockSuggestions: [],
   capturedProduct: null,
   domainSelectors: {},
+  cartCategoryFilter: "all",
+  restockCategoryFilter: "all",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -236,117 +238,221 @@ function updateCartSummary() {
 $("sync-shipping").addEventListener("input", updateCartSummary);
 $("sync-commission").addEventListener("input", updateCartSummary);
 
-function renderCartItems() {
-  const container = $("cart-items-list");
-  container.innerHTML = "";
+function syncCategoryDatalist() {
+  const dl = $("ext-categories-datalist");
+  if (!dl) return;
+  const set = new Set(["General", ...(state.categories || [])]);
+  dl.innerHTML = Array.from(set)
+    .sort((a, b) => a.localeCompare(b, "es"))
+    .map((c) => `<option value="${escapeHtml(c)}"></option>`)
+    .join("");
+}
 
-  state.cartItems.forEach((item, idx) => {
-    const card = document.createElement("div");
-    card.className = `item-card ${
-      item.action === "create" ? "is-new" : item.action === "restock" ? "is-matched" : ""
-    }`;
+function getEffectiveCartCategory(item) {
+  if (item.action === "skip") return "Omitidos";
+  if (item.action === "restock") {
+    const selectedCatalog = state.catalogOptions.find((p) => p._id === item.productId);
+    return (
+      selectedCatalog?.category ||
+      item.matchedProduct?.category ||
+      "Sin categoría"
+    ).trim() || "Sin categoría";
+  }
+  return (item.category || "General").trim() || "Sin categoría";
+}
 
-    const badgeClass =
-      item.action === "create" ? "badge-new" : "badge-matched";
-    const badgeLabel =
-      item.action === "create"
-        ? "Producto Nuevo"
-        : item.action === "future"
-        ? "Futuro Producto"
-        : item.action === "skip"
-        ? "Omitido"
-        : "Reposición";
+function populateCartCategoryFilter() {
+  const sel = $("cart-category-filter");
+  if (!sel) return;
+  const cats = Array.from(
+    new Set(state.cartItems.map((it) => getEffectiveCartCategory(it)))
+  ).sort((a, b) => a.localeCompare(b, "es"));
 
-    const imgHtml = item.incoming.imageUrl
-      ? `<img src="${item.incoming.imageUrl}" class="item-img" />`
-      : `<div class="item-img"></div>`;
+  const current = state.cartCategoryFilter;
+  sel.innerHTML =
+    `<option value="all">Todas las categorías (${state.cartItems.length})</option>` +
+    cats
+      .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`)
+      .join("");
 
-    card.innerHTML = `
-      <div class="item-top">
-        ${imgHtml}
-        <div style="flex:1;min-width:0">
-          <div class="item-title">${escapeHtml(item.incoming.name)}</div>
-          <span class="badge ${badgeClass}">${badgeLabel}</span>
-          ${
-            item.matchedProduct
-              ? `<span style="font-size:11px;color:#64748b"> Stock actual: ${item.matchedProduct.stock}</span>`
-              : ""
-          }
+  if (current !== "all" && cats.includes(current)) {
+    sel.value = current;
+  } else {
+    state.cartCategoryFilter = "all";
+    sel.value = "all";
+  }
+}
+
+function buildCartItemCard(item, idx) {
+  const card = document.createElement("div");
+  card.className = `item-card ${
+    item.action === "create"
+      ? "is-new"
+      : item.action === "restock"
+      ? "is-matched"
+      : ""
+  }`;
+
+  const badgeClass = item.action === "create" ? "badge-new" : "badge-matched";
+  const badgeLabel =
+    item.action === "create"
+      ? "Producto Nuevo"
+      : item.action === "future"
+      ? "Futuro Producto"
+      : item.action === "skip"
+      ? "Omitido"
+      : "Reposición";
+
+  const imgHtml = item.incoming.imageUrl
+    ? `<img src="${item.incoming.imageUrl}" class="item-img" />`
+    : `<div class="item-img"></div>`;
+
+  card.innerHTML = `
+    <div class="item-top">
+      ${imgHtml}
+      <div style="flex:1;min-width:0">
+        <div class="item-title">${escapeHtml(item.incoming.name)}</div>
+        <span class="badge ${badgeClass}">${badgeLabel}</span>
+        ${
+          item.matchedProduct
+            ? `<span style="font-size:11px;color:#64748b"> Stock actual: ${item.matchedProduct.stock}</span>`
+            : ""
+        }
+      </div>
+    </div>
+
+    <div class="field-row">
+      <div class="field">
+        <label>Acción</label>
+        <select data-idx="${idx}" class="item-action-sel">
+          <option value="restock" ${item.action === "restock" ? "selected" : ""}>Reponer existente</option>
+          <option value="create" ${item.action === "create" ? "selected" : ""}>Crear producto nuevo</option>
+          <option value="future" ${item.action === "future" ? "selected" : ""}>Guardar en Futuros</option>
+          <option value="skip" ${item.action === "skip" ? "selected" : ""}>Omitir</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Cantidad / Costo ($)</label>
+        <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:4px">
+          <input type="number" min="1" data-idx="${idx}" class="item-qty-inp" value="${item.quantity}" />
+          <input type="number" min="0" step="0.01" data-idx="${idx}" class="item-cost-inp" value="${item.unitCost}" />
         </div>
       </div>
+    </div>
+  `;
 
-      <div class="field-row">
-        <div class="field">
-          <label>Acción</label>
-          <select data-idx="${idx}" class="item-action-sel">
-            <option value="restock" ${item.action === "restock" ? "selected" : ""}>Reponer existente</option>
-            <option value="create" ${item.action === "create" ? "selected" : ""}>Crear producto nuevo</option>
-            <option value="future" ${item.action === "future" ? "selected" : ""}>Guardar en Futuros</option>
-            <option value="skip" ${item.action === "skip" ? "selected" : ""}>Omitir</option>
-          </select>
-        </div>
-        <div class="field">
-          <label>Cantidad / Costo ($)</label>
-          <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:4px">
-            <input type="number" min="1" data-idx="${idx}" class="item-qty-inp" value="${item.quantity}" />
-            <input type="number" min="0" step="0.01" data-idx="${idx}" class="item-cost-inp" value="${item.unitCost}" />
-          </div>
+  if (item.action === "restock") {
+    const wrap = document.createElement("div");
+    wrap.className = "field";
+    const optsHtml = state.catalogOptions
+      .map(
+        (p) =>
+          `<option value="${p._id}" ${
+            item.productId === p._id ? "selected" : ""
+          }>${escapeHtml(p.name)} (${escapeHtml(p.code || "")}) - Stock: ${p.stock}</option>`
+      )
+      .join("");
+    wrap.innerHTML = `
+      <label>Producto en tu catálogo</label>
+      <select data-idx="${idx}" class="item-prod-sel">
+        <option value="">-- Elegir producto --</option>
+        ${optsHtml}
+      </select>
+    `;
+    card.appendChild(wrap);
+  }
+
+  if (item.action === "create" || item.action === "future") {
+    const wrap = document.createElement("div");
+    wrap.className = "field-row";
+    wrap.innerHTML = `
+      <div class="field">
+        <label>Categoría</label>
+        <input type="text" list="ext-categories-datalist" data-idx="${idx}" class="item-cat-inp" value="${escapeHtml(
+      item.category || "General"
+    )}" placeholder="Elegir o escribir..." />
+      </div>
+      <div class="field">
+        <label>Margen % / P. Venta ($)</label>
+        <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:4px">
+          <input type="number" min="0" data-idx="${idx}" class="item-margin-inp" value="${item.marginPercentage}" />
+          <input type="number" min="0" step="0.01" data-idx="${idx}" class="item-sell-inp" value="${item.sellPrice}" />
         </div>
       </div>
     `;
+    card.appendChild(wrap);
+  }
 
-    if (item.action === "restock") {
-      const wrap = document.createElement("div");
-      wrap.className = "field";
-      const optsHtml = state.catalogOptions
-        .map(
-          (p) =>
-            `<option value="${p._id}" ${
-              item.productId === p._id ? "selected" : ""
-            }>${escapeHtml(p.name)} (${escapeHtml(p.code || "")}) - Stock: ${p.stock}</option>`
-        )
-        .join("");
-      wrap.innerHTML = `
-        <label>Producto en tu catálogo</label>
-        <select data-idx="${idx}" class="item-prod-sel">
-          <option value="">-- Elegir producto --</option>
-          ${optsHtml}
-        </select>
-      `;
-      card.appendChild(wrap);
+  return card;
+}
+
+function renderCartItems() {
+  const container = $("cart-items-list");
+  container.innerHTML = "";
+  syncCategoryDatalist();
+  populateCartCategoryFilter();
+
+  const groupByCat = $("cart-group-by-cat")?.checked ?? true;
+  const filterCat = state.cartCategoryFilter || "all";
+
+  const entries = state.cartItems
+    .map((item, idx) => ({
+      item,
+      idx,
+      category: getEffectiveCartCategory(item),
+    }))
+    .filter((entry) => filterCat === "all" || entry.category === filterCat);
+
+  if (!entries.length) {
+    container.innerHTML = `<div class="card"><p class="hint" style="margin:0">No hay productos en esta categoría.</p></div>`;
+    return;
+  }
+
+  if (groupByCat) {
+    const groups = new Map();
+    for (const entry of entries) {
+      if (!groups.has(entry.category)) groups.set(entry.category, []);
+      groups.get(entry.category).push(entry);
     }
 
-    if (item.action === "create") {
-      const wrap = document.createElement("div");
-      wrap.className = "field-row";
-      const catOpts = (state.categories.length ? state.categories : ["General"])
-        .map(
-          (c) =>
-            `<option value="${escapeHtml(c)}" ${
-              item.category === c ? "selected" : ""
-            }>${escapeHtml(c)}</option>`
-        )
-        .join("");
-      wrap.innerHTML = `
-        <div class="field">
-          <label>Categoría</label>
-          <select data-idx="${idx}" class="item-cat-sel">
-            ${catOpts}
-          </select>
-        </div>
-        <div class="field">
-          <label>Margen % / P. Venta ($)</label>
-          <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:4px">
-            <input type="number" min="0" data-idx="${idx}" class="item-margin-inp" value="${item.marginPercentage}" />
-            <input type="number" min="0" step="0.01" data-idx="${idx}" class="item-sell-inp" value="${item.sellPrice}" />
-          </div>
-        </div>
-      `;
-      card.appendChild(wrap);
-    }
+    const sortedCats = Array.from(groups.keys()).sort((a, b) => {
+      if (a === "Omitidos") return 1;
+      if (b === "Omitidos") return -1;
+      return a.localeCompare(b, "es");
+    });
 
-    container.appendChild(card);
-  });
+    for (const catName of sortedCats) {
+      const groupEntries = groups.get(catName);
+      const groupTotal = groupEntries.reduce(
+        (sum, e) => sum + (Number(e.item.quantity) || 1) * (Number(e.item.unitCost) || 0),
+        0
+      );
+
+      const details = document.createElement("details");
+      details.open = true;
+      details.className = "category-group";
+
+      const summary = document.createElement("summary");
+      summary.className = "category-group-header";
+      summary.innerHTML = `
+        <span>📁 ${escapeHtml(catName)}</span>
+        <span class="category-group-meta">${groupEntries.length} ítems · $${groupTotal.toFixed(2)}</span>
+      `;
+      details.appendChild(summary);
+
+      const body = document.createElement("div");
+      body.className = "category-group-body";
+      for (const entry of groupEntries) {
+        body.appendChild(buildCartItemCard(entry.item, entry.idx));
+      }
+      details.appendChild(body);
+      container.appendChild(details);
+    }
+  } else {
+    for (const entry of entries) {
+      container.appendChild(buildCartItemCard(entry.item, entry.idx));
+    }
+  }
 
   // Bind events
   container.querySelectorAll(".item-action-sel").forEach((el) => {
@@ -383,13 +489,17 @@ function renderCartItems() {
     el.addEventListener("change", (e) => {
       const idx = Number(e.target.dataset.idx);
       state.cartItems[idx].productId = e.target.value;
+      renderCartItems();
     });
   });
 
-  container.querySelectorAll(".item-cat-sel").forEach((el) => {
-    el.addEventListener("change", (e) => {
+  container.querySelectorAll(".item-cat-inp").forEach((el) => {
+    el.addEventListener("input", (e) => {
       const idx = Number(e.target.dataset.idx);
       state.cartItems[idx].category = e.target.value;
+    });
+    el.addEventListener("change", () => {
+      renderCartItems();
     });
   });
 
@@ -412,6 +522,12 @@ function renderCartItems() {
     });
   });
 }
+
+$("cart-category-filter").addEventListener("change", (e) => {
+  state.cartCategoryFilter = e.target.value;
+  renderCartItems();
+});
+$("cart-group-by-cat").addEventListener("change", renderCartItems);
 
 $("read-cart-btn").addEventListener("click", async () => {
   if (!state.token) {
@@ -452,6 +568,7 @@ $("read-cart-btn").addEventListener("click", async () => {
 
     state.categories = matchRes.categories || [];
     state.catalogOptions = matchRes.catalogOptions || [];
+    syncCategoryDatalist();
 
     state.cartItems = (matchRes.items || []).map((row) => {
       const unitCost = Number(row.incoming.unitCost) || 0;
@@ -567,9 +684,66 @@ async function fetchRestockSuggestions() {
   }
 }
 
+function buildRestockItemCard(s, idx) {
+  const card = document.createElement("div");
+  card.className = "item-card";
+  const linked = Boolean(s.supplierProductUrl || s.supplierSku || s.supplierVariantId);
+  const badgeClass =
+    s.priority === "critico"
+      ? "badge-critico"
+      : s.priority === "alto"
+      ? "badge-alto"
+      : "badge-medio";
+
+  card.innerHTML = `
+    <div class="item-top">
+      <input type="checkbox" data-idx="${idx}" class="restock-chk" ${
+        s.selected ? "checked" : ""
+      } style="margin-top:4px" />
+      <div style="flex:1;min-width:0">
+        <div class="item-title">${escapeHtml(s.name)}</div>
+        <div style="display:flex;gap:6px;align-items:center;margin-top:3px;flex-wrap:wrap">
+          <span class="badge ${badgeClass}">${s.priority.toUpperCase()}</span>
+          <span style="font-size:11px;color:#64748b">Stock: ${s.currentStock} · ${s.dailyVelocity}/día</span>
+        </div>
+        <div style="font-size:11px;margin-top:3px;color:${linked ? "#059669" : "#b45309"}">
+          ${linked ? `Vinculado (${escapeHtml(s.supplierDomain || s.supplierSku)})` : "Sin link/SKU de proveedor"}
+        </div>
+      </div>
+      <input type="number" min="1" data-idx="${idx}" class="restock-qty" value="${s.orderQty}" style="width:58px;height:30px;text-align:center" />
+    </div>
+  `;
+  return card;
+}
+
+function populateRestockCategoryFilter() {
+  const sel = $("restock-category-filter");
+  if (!sel) return;
+  const cats = Array.from(
+    new Set(
+      state.restockSuggestions.map((s) => (s.category || "").trim() || "Sin categoría")
+    )
+  ).sort((a, b) => a.localeCompare(b, "es"));
+
+  const current = state.restockCategoryFilter;
+  sel.innerHTML =
+    `<option value="all">Todas las categorías (${state.restockSuggestions.length})</option>` +
+    cats
+      .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`)
+      .join("");
+
+  if (current !== "all" && cats.includes(current)) {
+    sel.value = current;
+  } else {
+    state.restockCategoryFilter = "all";
+    sel.value = "all";
+  }
+}
+
 function renderRestockList() {
   const listEl = $("restock-list");
   listEl.innerHTML = "";
+  populateRestockCategoryFilter();
 
   if (!state.restockSuggestions.length) {
     listEl.innerHTML =
@@ -580,37 +754,85 @@ function renderRestockList() {
 
   $("restock-actions").classList.remove("hidden");
 
-  state.restockSuggestions.forEach((s, idx) => {
-    const card = document.createElement("div");
-    card.className = "item-card";
-    const linked = Boolean(s.supplierProductUrl || s.supplierSku || s.supplierVariantId);
-    const badgeClass =
-      s.priority === "critico"
-        ? "badge-critico"
-        : s.priority === "alto"
-        ? "badge-alto"
-        : "badge-medio";
+  const groupByCat = $("restock-group-by-cat")?.checked ?? true;
+  const filterCat = state.restockCategoryFilter || "all";
 
-    card.innerHTML = `
-      <div class="item-top">
-        <input type="checkbox" data-idx="${idx}" class="restock-chk" ${
-          s.selected ? "checked" : ""
-        } style="margin-top:4px" />
-        <div style="flex:1;min-width:0">
-          <div class="item-title">${escapeHtml(s.name)}</div>
-          <div style="display:flex;gap:6px;align-items:center;margin-top:3px;flex-wrap:wrap">
-            <span class="badge ${badgeClass}">${s.priority.toUpperCase()}</span>
-            <span style="font-size:11px;color:#64748b">Stock: ${s.currentStock} · ${s.dailyVelocity}/día</span>
-          </div>
-          <div style="font-size:11px;margin-top:3px;color:${linked ? "#059669" : "#b45309"}">
-            ${linked ? `Vinculado (${escapeHtml(s.supplierDomain || s.supplierSku)})` : "Sin link/SKU de proveedor"}
-          </div>
-        </div>
-        <input type="number" min="1" data-idx="${idx}" class="restock-qty" value="${s.orderQty}" style="width:58px;height:30px;text-align:center" />
-      </div>
-    `;
-    listEl.appendChild(card);
-  });
+  const entries = state.restockSuggestions
+    .map((s, idx) => ({
+      s,
+      idx,
+      category: (s.category || "").trim() || "Sin categoría",
+    }))
+    .filter((e) => filterCat === "all" || e.category === filterCat);
+
+  if (!entries.length) {
+    listEl.innerHTML =
+      `<div class="card"><p class="hint" style="margin:0">No hay productos en esta categoría.</p></div>`;
+    return;
+  }
+
+  if (groupByCat) {
+    const groups = new Map();
+    for (const entry of entries) {
+      if (!groups.has(entry.category)) groups.set(entry.category, []);
+      groups.get(entry.category).push(entry);
+    }
+
+    const sortedCats = Array.from(groups.keys()).sort((a, b) =>
+      a.localeCompare(b, "es")
+    );
+
+    for (const catName of sortedCats) {
+      const groupEntries = groups.get(catName);
+      const allSelected = groupEntries.every((e) => e.s.selected);
+      const totalUnits = groupEntries.reduce((acc, e) => acc + (e.s.orderQty || 0), 0);
+
+      const details = document.createElement("details");
+      details.open = true;
+      details.className = "category-group";
+
+      const summary = document.createElement("summary");
+      summary.className = "category-group-header";
+      summary.innerHTML = `
+        <span style="display:flex;align-items:center;gap:6px">
+          <input type="checkbox" class="restock-group-chk" data-cat="${escapeHtml(catName)}" ${
+        allSelected ? "checked" : ""
+      } />
+          📁 ${escapeHtml(catName)}
+        </span>
+        <span class="category-group-meta">${groupEntries.length} prod. · ${totalUnits} u.</span>
+      `;
+      details.appendChild(summary);
+
+      const body = document.createElement("div");
+      body.className = "category-group-body";
+      for (const entry of groupEntries) {
+        body.appendChild(buildRestockItemCard(entry.s, entry.idx));
+      }
+      details.appendChild(body);
+      listEl.appendChild(details);
+    }
+
+    listEl.querySelectorAll(".restock-group-chk").forEach((chk) => {
+      chk.addEventListener("click", (e) => {
+        e.stopPropagation();
+      });
+      chk.addEventListener("change", (e) => {
+        const cat = e.target.dataset.cat;
+        const checked = e.target.checked;
+        state.restockSuggestions.forEach((s) => {
+          if (((s.category || "").trim() || "Sin categoría") === cat) {
+            s.selected = checked;
+          }
+        });
+        renderRestockList();
+      });
+    });
+  } else {
+    for (const entry of entries) {
+      listEl.appendChild(buildRestockItemCard(entry.s, entry.idx));
+    }
+  }
 
   listEl.querySelectorAll(".restock-chk").forEach((el) => {
     el.addEventListener("change", (e) => {
@@ -630,6 +852,11 @@ function renderRestockList() {
 
 $("refresh-restock-btn").addEventListener("click", fetchRestockSuggestions);
 $("filter-domain-only").addEventListener("change", fetchRestockSuggestions);
+$("restock-category-filter").addEventListener("change", (e) => {
+  state.restockCategoryFilter = e.target.value;
+  renderRestockList();
+});
+$("restock-group-by-cat").addEventListener("change", renderRestockList);
 
 $("push-to-cart-btn").addEventListener("click", async () => {
   const chosen = state.restockSuggestions
@@ -717,6 +944,7 @@ $("capture-product-btn").addEventListener("click", async () => {
 
     state.categories = matchRes.categories || [];
     state.catalogOptions = matchRes.catalogOptions || [];
+    syncCategoryDatalist();
     state.capturedProduct = {
       ...result.item,
       domain: result.domain,
