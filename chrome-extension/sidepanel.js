@@ -1004,20 +1004,27 @@ function renderPendingPurchases() {
     const restockCount = (p.items || []).length - createCount;
 
     row.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-        <div style="min-width:0">
-          <div class="item-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(
-            p.supplier || "Proveedor"
-          )}</div>
-          <div style="font-size:11px;color:#64748b">${totalUnits} u. (${restockCount} rep. · ${createCount} nuevos) · $${escapeHtml(
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px">
+          <div style="min-width:0">
+            <div class="item-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(
+              p.supplier || "Proveedor"
+            )}</div>
+            <div style="font-size:11px;color:#64748b">${totalUnits} u. (${restockCount} rep. · ${createCount} nuevos) · $${escapeHtml(
       p.totalCost || "0"
     )}</div>
+          </div>
         </div>
-        <div style="display:flex;gap:4px;flex-shrink:0">
+        <div style="display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap">
           <button type="button" class="btn-secondary pending-edit-btn" data-id="${escapeHtml(
             p._id
           )}" style="padding:5px 8px;font-size:11px">
             Editar
+          </button>
+          <button type="button" class="btn-danger pending-del-btn" data-id="${escapeHtml(
+            p._id
+          )}" style="padding:5px 8px;font-size:11px">
+            Eliminar
           </button>
           <button type="button" class="btn-success pending-ok-btn" data-id="${escapeHtml(
             p._id
@@ -1031,19 +1038,58 @@ function renderPendingPurchases() {
   });
 
   list.querySelectorAll(".pending-edit-btn").forEach((btn) => {
-    btn.addEventListener("click", async (e) => {
-      const id = e.target.dataset.id;
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
       const found = state.pendingPurchases.find((p) => p._id === id);
       if (found) await openPendingEditor(found);
     });
   });
 
-  list.querySelectorAll(".pending-ok-btn").forEach((btn) => {
-    btn.addEventListener("click", async (e) => {
-      const id = e.target.dataset.id;
+  list.querySelectorAll(".pending-del-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      if (btn.dataset.confirm !== "1") {
+        btn.dataset.confirm = "1";
+        btn.textContent = "¿Confirmar?";
+        setTimeout(() => {
+          if (btn.isConnected && btn.dataset.confirm === "1") {
+            btn.dataset.confirm = "0";
+            btn.textContent = "Eliminar";
+          }
+        }, 3500);
+        return;
+      }
+
       try {
-        e.target.disabled = true;
-        e.target.textContent = "Aplicando...";
+        btn.disabled = true;
+        btn.textContent = "Borrando...";
+        const qs = new URLSearchParams({
+          purchaseId: id,
+          ...(state.storeId ? { storeId: state.storeId } : {}),
+        });
+        await apiFetch(`/api/supplier-sync/receive?${qs.toString()}`, {
+          method: "DELETE",
+        });
+        showToast("Pedido pendiente eliminado.");
+        if (state.editingPending?._id === id) {
+          closePendingEditor();
+        }
+        await fetchPendingPurchases();
+      } catch (err) {
+        showToast(err.message, "error");
+        btn.disabled = false;
+        btn.dataset.confirm = "0";
+        btn.textContent = "Eliminar";
+      }
+    });
+  });
+
+  list.querySelectorAll(".pending-ok-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      try {
+        btn.disabled = true;
+        btn.textContent = "Aplicando...";
         const res = await apiFetch("/api/supplier-sync/receive", {
           method: "POST",
           body: JSON.stringify({
@@ -1061,8 +1107,8 @@ function renderPendingPurchases() {
         await fetchPendingPurchases();
       } catch (err) {
         showToast(err.message, "error");
-        e.target.disabled = false;
-        e.target.textContent = "Dar OK";
+        btn.disabled = false;
+        btn.textContent = "Dar OK";
       }
     });
   });
@@ -1385,13 +1431,21 @@ $("ok-pending-edit-btn").addEventListener("click", async () => {
 
 $("delete-pending-edit-btn").addEventListener("click", async () => {
   if (!state.editingPending) return;
-  const confirmed = window.confirm(
-    "¿Eliminar este pedido pendiente? No afectará al stock."
-  );
-  if (!confirmed) return;
+  const delBtn = $("delete-pending-edit-btn");
+  if (delBtn.dataset.confirm !== "1") {
+    delBtn.dataset.confirm = "1";
+    delBtn.textContent = "¿Confirmar eliminar?";
+    setTimeout(() => {
+      if (delBtn.dataset.confirm === "1") {
+        delBtn.dataset.confirm = "0";
+        delBtn.textContent = "Eliminar Pendiente";
+      }
+    }, 3500);
+    return;
+  }
 
   try {
-    $("delete-pending-edit-btn").disabled = true;
+    delBtn.disabled = true;
     const qs = new URLSearchParams({
       purchaseId: state.editingPending._id,
       ...(state.storeId ? { storeId: state.storeId } : {}),
@@ -1405,7 +1459,9 @@ $("delete-pending-edit-btn").addEventListener("click", async () => {
   } catch (err) {
     showToast(err.message, "error");
   } finally {
-    $("delete-pending-edit-btn").disabled = false;
+    delBtn.disabled = false;
+    delBtn.dataset.confirm = "0";
+    delBtn.textContent = "Eliminar Pendiente";
   }
 });
 

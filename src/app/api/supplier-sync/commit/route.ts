@@ -213,10 +213,6 @@ export async function POST(req: NextRequest) {
           const lineSubtotal = qty * unitCost;
           merchandiseSubtotal += lineSubtotal;
 
-          const uploadedPendingImage = await uploadRemoteImageToCloudinary(
-            item.imageUrl
-          );
-
           purchaseItems.push({
             productName,
             productCode: (item.sku || "").trim(),
@@ -229,7 +225,7 @@ export async function POST(req: NextRequest) {
             category: (item.category || "General").trim() || "General",
             brand: (item.brand || "").trim(),
             description: (item.description || "").trim(),
-            imageUrl: uploadedPendingImage || "",
+            imageUrl: (item.imageUrl || "").trim(),
             supplierSku: (item.sku || "").trim(),
             supplierVariantId: (item.variantId || "").trim(),
             supplierProductUrl: cleanUrl,
@@ -280,6 +276,18 @@ export async function POST(req: NextRequest) {
 
     let createdPurchase: any = null;
     if ((mode === "pending" || createPurchaseRecord) && purchaseItems.length > 0) {
+      if (mode === "pending") {
+        // Subimos imágenes de productos nuevos en paralelo para evitar timeouts
+        await Promise.all(
+          purchaseItems.map(async (pi) => {
+            if (pi.pendingAction === "create" && pi.imageUrl) {
+              const uploaded = await uploadRemoteImageToCloudinary(pi.imageUrl);
+              if (uploaded) pi.imageUrl = uploaded;
+            }
+          })
+        );
+      }
+
       const totalCostNum =
         merchandiseSubtotal + shippingCostNum + commissionCostNum + otherCostsNum;
 

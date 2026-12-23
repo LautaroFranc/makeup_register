@@ -151,6 +151,35 @@ export async function POST(req: NextRequest) {
     const createdProducts: any[] = [];
     let merchandiseSubtotal = 0;
 
+    const preUploadedImages = new Map<string, string>();
+    const urlsToUpload = new Set<string>();
+    for (let idx = 0; idx < purchase.items.length; idx++) {
+      const saved = purchase.items[idx];
+      const ov = overrideByIndex.get(idx);
+      if (ov?.action === "skip") continue;
+      const resolvedAction: "restock" | "create" =
+        ov?.action === "create" || ov?.action === "restock"
+          ? ov.action
+          : saved.pendingAction || (saved.productId ? "restock" : "create");
+      if (resolvedAction !== "create") continue;
+      const rawImg = String(
+        ov?.imageUrl !== undefined ? ov.imageUrl : saved.imageUrl || ""
+      ).trim();
+      if (rawImg && !rawImg.includes("res.cloudinary.com")) {
+        urlsToUpload.add(rawImg);
+      }
+    }
+    if (urlsToUpload.size > 0) {
+      await Promise.all(
+        Array.from(urlsToUpload).map(async (url) => {
+          const uploaded = await uploadRemoteImageToCloudinary(url);
+          if (uploaded) {
+            preUploadedImages.set(url, uploaded);
+          }
+        })
+      );
+    }
+
     for (let idx = 0; idx < purchase.items.length; idx++) {
       const saved = purchase.items[idx];
       const ov = overrideByIndex.get(idx);
@@ -200,7 +229,12 @@ export async function POST(req: NextRequest) {
           category: ov?.category || saved.category || "General",
           brand: ov?.brand ?? saved.brand ?? "",
           description: saved.description || "",
-          imageUrl: ov?.imageUrl !== undefined ? ov.imageUrl : saved.imageUrl || "",
+          imageUrl: (() => {
+            const rawImg = String(
+              ov?.imageUrl !== undefined ? ov.imageUrl : saved.imageUrl || ""
+            ).trim();
+            return preUploadedImages.get(rawImg) || rawImg;
+          })(),
           published: saved.published ?? true,
           sku: saved.supplierSku || saved.productCode || "",
           variantId: saved.supplierVariantId || "",
@@ -422,9 +456,6 @@ export async function PATCH(req: NextRequest) {
 
           const rawImg =
             ov?.imageUrl !== undefined ? ov.imageUrl : saved.imageUrl || "";
-          const uploadedImg = rawImg
-            ? await uploadRemoteImageToCloudinary(rawImg)
-            : "";
 
           nextItems.push({
             productName: (ov?.name || saved.productName || "Producto nuevo").trim(),
@@ -438,7 +469,7 @@ export async function PATCH(req: NextRequest) {
             category: (ov?.category || saved.category || "General").trim() || "General",
             brand: (ov?.brand ?? saved.brand ?? "").trim(),
             description: saved.description || "",
-            imageUrl: uploadedImg || rawImg || "",
+            imageUrl: rawImg || "",
             supplierSku: saved.supplierSku,
             supplierVariantId: saved.supplierVariantId,
             supplierProductUrl: saved.supplierProductUrl,
@@ -491,6 +522,21 @@ export async function PATCH(req: NextRequest) {
         purchase.purchaseDate = parsedDate;
       }
     }
+
+    await Promise.all(
+      nextItems.map(async (item) => {
+        if (
+          item.pendingAction === "create" &&
+          item.imageUrl &&
+          !item.imageUrl.includes("res.cloudinary.com")
+        ) {
+          const uploaded = await uploadRemoteImageToCloudinary(item.imageUrl);
+          if (uploaded) {
+            item.imageUrl = uploaded;
+          }
+        }
+      })
+    );
 
     purchase.items = nextItems;
     purchase.merchandiseSubtotal = toMoneyString(merchandiseSubtotal);

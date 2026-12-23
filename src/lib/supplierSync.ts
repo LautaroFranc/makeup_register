@@ -41,10 +41,28 @@ export function canonicalizeProductUrl(rawUrl?: string): string {
 
 /** Generates next sequential product code (same prefix logic as /api/products). */
 export async function generateNextProductCode(prefix = "P"): Promise<string> {
-  const lastProduct = await Product.findOne().sort({ createdAt: -1 }).select("code").lean();
-  const lastCode = (lastProduct as any)?.code || `${prefix}99`;
-  const lastNumber = parseInt(String(lastCode).replace(prefix, ""), 10) || 99;
-  return `${prefix}${lastNumber + 1}`;
+  const recent = await Product.find({
+    code: { $regex: new RegExp(`^${prefix}\\d+$`, "i") },
+  })
+    .select("code")
+    .sort({ createdAt: -1 })
+    .limit(50)
+    .lean();
+
+  let maxNum = 99;
+  for (const row of recent as any[]) {
+    const parsed = parseInt(String(row.code || "").replace(new RegExp(`^${prefix}`, "i"), ""), 10);
+    if (Number.isFinite(parsed) && parsed > maxNum) {
+      maxNum = parsed;
+    }
+  }
+
+  let candidate = `${prefix}${maxNum + 1}`;
+  while (await Product.exists({ code: candidate })) {
+    maxNum += 1;
+    candidate = `${prefix}${maxNum + 1}`;
+  }
+  return candidate;
 }
 
 /**
@@ -71,10 +89,15 @@ export async function uploadRemoteImageToCloudinary(
       process.env.CLOUDINARY_API_KEY &&
       process.env.CLOUDINARY_API_SECRET
     ) {
-      const uploaded = await cloudinary.uploader.upload(clean, {
+      const uploadPromise = cloudinary.uploader.upload(clean, {
         folder: "products",
         resource_type: "auto",
+        timeout: 4500,
       });
+      const timeoutPromise = new Promise<null>((resolve) =>
+        setTimeout(() => resolve(null), 5000)
+      );
+      const uploaded: any = await Promise.race([uploadPromise, timeoutPromise]);
       if (uploaded?.secure_url) return uploaded.secure_url;
     }
   } catch (err) {
