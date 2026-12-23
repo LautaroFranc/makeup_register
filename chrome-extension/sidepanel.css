@@ -60,19 +60,22 @@ h2 {
 
 .tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
 }
 
 .tab {
   border: none;
   background: transparent;
-  padding: 8px 4px;
-  font-size: 12px;
+  padding: 8px 3px;
+  font-size: 11px;
   font-weight: 600;
   color: #64748b;
   border-bottom: 2px solid transparent;
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tab.active {

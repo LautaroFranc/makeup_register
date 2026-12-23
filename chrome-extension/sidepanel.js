@@ -14,6 +14,7 @@ const state = {
   catalogOptions: [],
   cartItems: [],
   restockSuggestions: [],
+  purchaseHistory: [],
   pendingPurchases: [],
   editingPending: null,
   capturedProduct: null,
@@ -233,6 +234,9 @@ document.querySelectorAll("#main-tabs .tab").forEach((btn) => {
     if (target === "restock" && state.token && state.restockSuggestions.length === 0) {
       fetchRestockSuggestions();
     }
+    if (target === "reorder" && state.token && state.purchaseHistory.length === 0) {
+      fetchPurchaseHistoryOrders();
+    }
   });
 });
 
@@ -243,6 +247,8 @@ $("toggle-settings-btn").addEventListener("click", () => {
 $("store-select").addEventListener("change", async (e) => {
   state.storeId = e.target.value;
   await saveStorage();
+  state.restockSuggestions = [];
+  state.purchaseHistory = [];
   fetchPendingPurchases();
   showToast("Tienda actualizada.");
 });
@@ -636,8 +642,22 @@ function renderCartItems() {
   container.querySelectorAll(".item-action-sel").forEach((el) => {
     el.addEventListener("change", (e) => {
       const idx = Number(e.target.dataset.idx);
-      state.cartItems[idx].action = e.target.value;
-      state.cartItems[idx].userSelected = true;
+      const it = state.cartItems[idx];
+      const nextAction = e.target.value;
+      it.action = nextAction;
+      it.userSelected = true;
+
+      // Si venía pre-matcheado con otro producto y el usuario lo pasa a "Crear nuevo",
+      // restaurar el margen por defecto (80%) en vez de heredar el precio del match anterior.
+      if (
+        (nextAction === "create" || nextAction === "future") &&
+        !it.userEditedSellOrMargin &&
+        it.matchedProduct
+      ) {
+        it.marginPercentage = 80;
+        it.sellPrice = Number(((Number(it.unitCost) || 0) * 1.8).toFixed(2));
+      }
+
       renderCartItems();
       updateCartSummary();
       saveCartDraft();
@@ -745,6 +765,7 @@ function renderCartItems() {
       const m = Math.max(0, parseFloat(e.target.value) || 0);
       state.cartItems[idx].marginPercentage = m;
       state.cartItems[idx].userSelected = true;
+      state.cartItems[idx].userEditedSellOrMargin = true;
       if (state.cartItems[idx].action === "restock") {
         state.cartItems[idx].updateSellPrice = true;
       }
@@ -762,6 +783,7 @@ function renderCartItems() {
       const sell = Math.max(0, parseFloat(e.target.value) || 0);
       state.cartItems[idx].sellPrice = sell;
       state.cartItems[idx].userSelected = true;
+      state.cartItems[idx].userEditedSellOrMargin = true;
       if (state.cartItems[idx].action === "restock") {
         state.cartItems[idx].updateSellPrice = true;
       }
@@ -923,6 +945,7 @@ $("read-cart-btn").addEventListener("click", async () => {
         userEditedQty: false,
         userEditedCost: false,
         userEditedImage: false,
+        userEditedSellOrMargin: false,
       };
     };
 
@@ -1148,6 +1171,7 @@ function renderPendingPurchases() {
           closePendingEditor();
         }
         state.restockSuggestions = [];
+        state.purchaseHistory = [];
         await fetchPendingPurchases();
       } catch (err) {
         showToast(err.message, "error");
@@ -1634,6 +1658,7 @@ $("commit-cart-btn").addEventListener("click", async () => {
     $("commit-cart-btn").textContent = "Confirmar como Pendiente de Llegada";
     await clearCartDraft();
     state.restockSuggestions = []; // invalidar cache de reposición
+    state.purchaseHistory = [];
     await fetchPendingPurchases();
   } catch (err) {
     showToast(err.message, "error");
@@ -2020,6 +2045,272 @@ $("push-to-cart-btn").addEventListener("click", async () => {
     $("push-to-cart-btn").disabled = false;
   }
 });
+
+// ── TAB 3 (Recomprar): Historial de Compras -> Carrito del Proveedor ─────────
+async function fetchPurchaseHistoryOrders() {
+  if (!state.token) {
+    showToast("Iniciá sesión primero.", "error");
+    return;
+  }
+
+  try {
+    if ($("refresh-reorder-btn")) $("refresh-reorder-btn").disabled = true;
+    const qs = new URLSearchParams({
+      ...(state.storeId ? { storeId: state.storeId } : {}),
+      days: "365",
+    });
+    const data = await apiFetch(`/api/expenses/purchases?${qs.toString()}`);
+
+    state.purchaseHistory = (data.purchases || []).map((p) => ({
+      ...p,
+      draftItems: (p.items || []).map((it) => {
+        const hasLink = Boolean(
+          it.supplierProductUrl || it.supplierSku || it.supplierVariantId
+        );
+        return {
+          productId: it.productId || "",
+          name: it.productName || "Producto",
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          unitCost: parseFloat(it.unitCost) || 0,
+          imageUrl: it.imageUrl || "",
+          supplierDomain: it.supplierDomain || "",
+          supplierProductUrl: it.supplierProductUrl || "",
+          supplierSku: it.supplierSku || "",
+          supplierVariantId: it.supplierVariantId || "",
+          hasLink,
+          selected: hasLink || Boolean(p.supplier),
+        };
+      }),
+    }));
+
+    await renderPurchaseHistoryOrders();
+  } catch (err) {
+    showToast(err.message || "Error al cargar historial de compras.", "error");
+  } finally {
+    if ($("refresh-reorder-btn")) $("refresh-reorder-btn").disabled = false;
+  }
+}
+
+async function renderPurchaseHistoryOrders() {
+  const listEl = $("reorder-list");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+
+  const search = ($("reorder-search")?.value || "").trim().toLowerCase();
+  const domainOnly = $("reorder-domain-only")?.checked ?? false;
+  let activeDomain = "";
+  if (domainOnly) {
+    const tab = await getActiveTab().catch(() => null);
+    if (tab?.url) {
+      try {
+        activeDomain = new URL(tab.url).hostname.replace(/^www\./i, "").toLowerCase();
+      } catch {
+        activeDomain = "";
+      }
+    }
+  }
+
+  const filtered = state.purchaseHistory
+    .map((p, pIdx) => ({ p, pIdx }))
+    .filter(({ p }) => {
+      if (activeDomain) {
+        const supLower = (p.supplier || "").toLowerCase();
+        const matchesSupplier =
+          supLower.includes(activeDomain) || activeDomain.includes(supLower);
+        const matchesItemDomain = (p.draftItems || []).some(
+          (it) =>
+            it.supplierDomain &&
+            (it.supplierDomain.includes(activeDomain) ||
+              activeDomain.includes(it.supplierDomain))
+        );
+        if (!matchesSupplier && !matchesItemDomain) return false;
+      }
+      if (!search) return true;
+      const inSup = (p.supplier || "").toLowerCase().includes(search);
+      const inItems = (p.draftItems || []).some((it) =>
+        it.name.toLowerCase().includes(search)
+      );
+      return inSup || inItems;
+    });
+
+  if (!filtered.length) {
+    listEl.innerHTML = `
+      <div class="card">
+        <p class="hint" style="margin:0">No hay compras registradas con estos filtros todavía.</p>
+      </div>
+    `;
+    return;
+  }
+
+  filtered.forEach(({ p, pIdx }) => {
+    const card = document.createElement("div");
+    card.className = "item-card";
+
+    const dateStr = p.purchaseDate
+      ? new Date(p.purchaseDate).toLocaleDateString("es-AR")
+      : "";
+    const totalUnits = p.draftItems.reduce((sum, it) => sum + (it.quantity || 1), 0);
+    const linkedCount = p.draftItems.filter((it) => it.hasLink).length;
+    const isPending = p.status === "pendiente";
+
+    const itemsRowsHtml = p.draftItems
+      .map(
+        (it, iIdx) => `
+      <div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-top:1px solid #f1f5f9">
+        <input type="checkbox" class="ro-item-chk" data-pidx="${pIdx}" data-iidx="${iIdx}" ${
+          it.selected ? "checked" : ""
+        } />
+        ${
+          it.imageUrl
+            ? `<img src="${escapeHtml(it.imageUrl)}" style="width:28px;height:28px;border-radius:4px;object-fit:cover;border:1px solid #e2e8f0;flex-shrink:0" />`
+            : ""
+        }
+        <div style="flex:1;min-width:0">
+          <div style="font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(
+            it.name
+          )}</div>
+          <div style="font-size:10px;color:${it.hasLink ? "#059669" : "#b45309"}">
+            ${it.hasLink ? "Link/SKU listo" : "Sin link guardado"} · $${it.unitCost}
+          </div>
+        </div>
+        <input type="number" min="1" class="ro-item-qty" data-pidx="${pIdx}" data-iidx="${iIdx}" value="${
+          it.quantity
+        }" style="width:48px;height:26px;text-align:center;font-size:11px" />
+      </div>
+    `
+      )
+      .join("");
+
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px">
+        <div style="min-width:0">
+          <div class="item-title">${escapeHtml(p.supplier || "Proveedor")}</div>
+          <div style="font-size:11px;color:#64748b">
+            ${escapeHtml(dateStr)} · ${totalUnits} u. (${p.draftItems.length} prod.) · $${escapeHtml(
+      p.totalCost || "0"
+    )}
+          </div>
+        </div>
+        <span class="badge ${isPending ? "badge-alto" : "badge-matched"}">
+          ${isPending ? "Pendiente" : "Recibida"}
+        </span>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+        <span style="font-size:11px;color:${linkedCount > 0 ? "#059669" : "#b45309"}">
+          ${linkedCount}/${p.draftItems.length} con link/SKU para auto-carrito
+        </span>
+        <button type="button" data-pidx="${pIdx}" class="btn-primary ro-push-btn" style="padding:6px 10px;font-size:11px">
+          Recomprar en Proveedor
+        </button>
+      </div>
+
+      <details>
+        <summary style="font-size:11px;color:#475569;cursor:pointer;user-select:none">
+          Ver / elegir productos (${p.draftItems.length})
+        </summary>
+        <div style="margin-top:6px">
+          ${itemsRowsHtml}
+        </div>
+      </details>
+
+      <div class="push-results hidden ro-results" data-pidx="${pIdx}"></div>
+    `;
+
+    listEl.appendChild(card);
+  });
+
+  listEl.querySelectorAll(".ro-item-chk").forEach((el) => {
+    el.addEventListener("change", (e) => {
+      const pIdx = Number(e.target.dataset.pidx);
+      const iIdx = Number(e.target.dataset.iidx);
+      if (state.purchaseHistory[pIdx]?.draftItems[iIdx]) {
+        state.purchaseHistory[pIdx].draftItems[iIdx].selected = e.target.checked;
+      }
+    });
+  });
+
+  listEl.querySelectorAll(".ro-item-qty").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      const pIdx = Number(e.target.dataset.pidx);
+      const iIdx = Number(e.target.dataset.iidx);
+      if (state.purchaseHistory[pIdx]?.draftItems[iIdx]) {
+        state.purchaseHistory[pIdx].draftItems[iIdx].quantity = Math.max(
+          1,
+          parseInt(e.target.value, 10) || 1
+        );
+      }
+    });
+  });
+
+  listEl.querySelectorAll(".ro-push-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const pIdx = Number(btn.dataset.pidx);
+      const order = state.purchaseHistory[pIdx];
+      if (!order) return;
+
+      const chosen = (order.draftItems || [])
+        .filter((it) => it.selected && it.quantity > 0)
+        .map((it) => ({
+          productId: it.productId,
+          name: it.name,
+          quantity: it.quantity,
+          supplierProductUrl: it.supplierProductUrl,
+          supplierSku: it.supplierSku,
+          supplierVariantId: it.supplierVariantId,
+        }));
+
+      if (!chosen.length) {
+        showToast("Seleccioná al menos un producto para recomprar.", "error");
+        return;
+      }
+
+      const resultBox = listEl.querySelector(`.ro-results[data-pidx="${pIdx}"]`);
+      try {
+        btn.disabled = true;
+        btn.textContent = "Agregando...";
+        const tab = await getActiveTab();
+        const [{ result }] = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: pageAddItemsToCart,
+          args: [chosen],
+        });
+
+        if (resultBox) {
+          resultBox.classList.remove("hidden");
+          resultBox.innerHTML = "";
+          for (const r of result?.results || []) {
+            const line = document.createElement("div");
+            if (r.status === "manual_open" && r.url) {
+              line.innerHTML = `• <strong>${escapeHtml(r.name)}</strong> (${r.quantity} u.): <a href="${escapeHtml(r.url)}" target="_blank" style="color:#2563eb">Abrir ficha</a> (${escapeHtml(r.message)})`;
+            } else {
+              line.textContent = `• ${r.name}: ${r.message}`;
+            }
+            resultBox.appendChild(line);
+          }
+        }
+
+        const addedCount = (result?.results || []).filter(
+          (r) => r.status === "added"
+        ).length;
+        showToast(
+          addedCount > 0
+            ? `¡Listo! Se agregaron ${addedCount} producto(s) al carrito del proveedor. Recargá el carrito para verlos.`
+            : "Revisá el detalle debajo del pedido (puede requerir estar en la web del proveedor)."
+        );
+      } catch (err) {
+        showToast(err.message || "Error al recomprar en el carrito.", "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Recomprar en Proveedor";
+      }
+    });
+  });
+}
+
+$("refresh-reorder-btn")?.addEventListener("click", fetchPurchaseHistoryOrders);
+$("reorder-search")?.addEventListener("input", renderPurchaseHistoryOrders);
+$("reorder-domain-only")?.addEventListener("change", renderPurchaseHistoryOrders);
 
 // ── TAB 3: Capturar Producto Actual & Selectores ─────────────────────────────
 $("capture-product-btn").addEventListener("click", async () => {

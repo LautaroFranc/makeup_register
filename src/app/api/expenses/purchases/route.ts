@@ -193,11 +193,57 @@ export async function GET(req: NextRequest) {
       .sort({ purchaseDate: -1, createdAt: -1 })
       .lean();
 
+    const productIds = Array.from(
+      new Set(
+        (purchases as any[]).flatMap((p) =>
+          (p.items || [])
+            .map((it: any) => it.productId)
+            .filter((id: any) => id && mongoose.isValidObjectId(id))
+            .map((id: any) => String(id))
+        )
+      )
+    );
+
+    const catalogMap = new Map<string, any>();
+    if (productIds.length > 0) {
+      const catalogProducts = await Product.find({
+        _id: { $in: productIds },
+        user: _id,
+        store: String(store._id),
+      })
+        .select(
+          "_id image images supplierName supplierDomain supplierProductUrl supplierSku supplierVariantId"
+        )
+        .lean();
+
+      for (const prod of catalogProducts as any[]) {
+        catalogMap.set(String(prod._id), prod);
+      }
+    }
+
+    const enrichedPurchases = (purchases as any[]).map((p) => ({
+      ...p,
+      items: (p.items || []).map((it: any) => {
+        const prod = it.productId ? catalogMap.get(String(it.productId)) : null;
+        return {
+          ...it,
+          imageUrl:
+            it.imageUrl || prod?.images?.[0] || prod?.image || "",
+          supplierDomain: it.supplierDomain || prod?.supplierDomain || "",
+          supplierProductUrl:
+            it.supplierProductUrl || prod?.supplierProductUrl || "",
+          supplierSku: it.supplierSku || prod?.supplierSku || "",
+          supplierVariantId:
+            it.supplierVariantId || prod?.supplierVariantId || "",
+        };
+      }),
+    }));
+
     return NextResponse.json({
       success: true,
       store: { _id: store._id, name: store.name },
-      purchases,
-      total: purchases.length,
+      purchases: enrichedPurchases,
+      total: enrichedPurchases.length,
     });
   } catch (error: any) {
     console.error("Error fetching merchandise purchases:", error);

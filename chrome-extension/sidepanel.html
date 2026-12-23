@@ -21,7 +21,8 @@
       <nav class="tabs" id="main-tabs">
         <button class="tab active" data-tab="cart-sync">Carrito → App</button>
         <button class="tab" data-tab="restock">Reposición</button>
-        <button class="tab" data-tab="capture">Capturar / Config</button>
+        <button class="tab" data-tab="reorder">Recomprar</button>
+        <button class="tab" data-tab="capture">Capturar</button>
       </nav>
     </header>
 
@@ -224,7 +225,35 @@
         </div>
       </section>
 
-      <!-- TAB 3: CAPTURAR PRODUCTO INDIVIDUAL & SELECTORES -->
+      <!-- TAB 3: HISTORIAL DE COMPRAS -> RECOMPRAR EN 1 CLIC -->
+      <section id="tab-reorder" class="tab-content">
+        <div class="card">
+          <div class="header-top">
+            <div>
+              <h2>Historial para Recomprar</h2>
+              <p class="hint">
+                Abrí la web de tu proveedor y tocá <strong>Recomprar</strong> para volver a cargar una compra anterior a su carrito.
+              </p>
+            </div>
+            <button id="refresh-reorder-btn" class="btn-secondary">↻</button>
+          </div>
+          <div class="field" style="margin-bottom:6px">
+            <input
+              id="reorder-search"
+              type="text"
+              placeholder="Buscar proveedor o producto..."
+            />
+          </div>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="reorder-domain-only" />
+            Solo compras de esta web abierta
+          </label>
+        </div>
+
+        <div id="reorder-list" class="items-stack"></div>
+      </section>
+
+      <!-- TAB 4: CAPTURAR PRODUCTO INDIVIDUAL & SELECTORES -->
       <section id="tab-capture" class="tab-content">
         <div class="card">
           <h2>Capturar Producto de esta Pestaña</h2>

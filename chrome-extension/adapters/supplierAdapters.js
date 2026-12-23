@@ -550,6 +550,8 @@ export async function pageCaptureCurrentProduct() {
  */
 export async function pageAddItemsToCart(items) {
   const html = document.documentElement?.innerHTML || "";
+  const currentHost = window.location.hostname.replace(/^www\./i, "").toLowerCase();
+
   const isShopify =
     Boolean(window.Shopify) ||
     html.includes("cdn.shopify.com") ||
@@ -562,6 +564,21 @@ export async function pageAddItemsToCart(items) {
     html.includes("tiendanube") ||
     html.includes("nuvemshop") ||
     Boolean(document.querySelector('[data-store*="cart"]'));
+
+  function toSameOriginPath(rawUrl) {
+    if (!rawUrl) return { sameDomain: false, path: "" };
+    try {
+      const parsed = new URL(rawUrl, window.location.origin);
+      const targetHost = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+      return {
+        sameDomain: targetHost === currentHost,
+        targetHost,
+        path: `${parsed.pathname}${parsed.search}`,
+      };
+    } catch {
+      return { sameDomain: false, targetHost: "", path: "" };
+    }
+  }
 
   const results = [];
 
@@ -579,66 +596,116 @@ export async function pageAddItemsToCart(items) {
       continue;
     }
 
+    const urlInfo = toSameOriginPath(item.supplierProductUrl);
+    if (item.supplierProductUrl && urlInfo.targetHost && !urlInfo.sameDomain) {
+      results.push({
+        productId: item.productId,
+        name: item.name,
+        status: "manual_open",
+        url: item.supplierProductUrl,
+        quantity: qty,
+        message: `Este ítem pertenece a ${urlInfo.targetHost} (estás en ${currentHost})`,
+      });
+      continue;
+    }
+
     try {
-      if (isShopify && idOrSku) {
-        const res = await fetch("/cart/add.js", {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            items: [{ id: Number(idOrSku) || idOrSku, quantity: qty }],
-          }),
-        });
-        if (res.ok) {
-          results.push({
-            productId: item.productId,
-            name: item.name,
-            status: "added",
-            message: `Agregado (${qty} u.)`,
+      if (isShopify) {
+        let shopifyVariantId = idOrSku;
+        if (!shopifyVariantId && urlInfo.sameDomain && urlInfo.path) {
+          const jsonPath = `${urlInfo.path.replace(/\/$/, "")}.js`;
+          const prodJsonRes = await fetch(jsonPath, { credentials: "include" });
+          if (prodJsonRes.ok) {
+            const prodJson = await prodJsonRes.json().catch(() => null);
+            if (prodJson?.variants?.[0]?.id) {
+              shopifyVariantId = String(prodJson.variants[0].id);
+            }
+          }
+        }
+        if (shopifyVariantId) {
+          const res = await fetch("/cart/add.js", {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              items: [{ id: Number(shopifyVariantId) || shopifyVariantId, quantity: qty }],
+            }),
           });
-          continue;
+          if (res.ok) {
+            results.push({
+              productId: item.productId,
+              name: item.name,
+              status: "added",
+              message: `Agregado (${qty} u.)`,
+            });
+            continue;
+          }
         }
       }
 
-      if (isWoo && idOrSku) {
-        const form = new URLSearchParams();
-        form.set("product_id", idOrSku);
-        form.set("quantity", String(qty));
-        const res = await fetch("/?wc-ajax=add_to_cart", {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: form.toString(),
-        });
-        if (res.ok) {
-          results.push({
-            productId: item.productId,
-            name: item.name,
-            status: "added",
-            message: `Agregado (${qty} u.)`,
+      if (isWoo) {
+        let wooProductId = (item.supplierSku || idOrSku || "").trim();
+        let wooVariantId = (item.supplierVariantId || "").trim();
+
+        if (!wooProductId && urlInfo.sameDomain && urlInfo.path) {
+          const prodRes = await fetch(urlInfo.path, { credentials: "include" });
+          if (prodRes.ok) {
+            const prodHtml = await prodRes.text();
+            const doc = new DOMParser().parseFromString(prodHtml, "text/html");
+            const addBtn = doc.querySelector(
+              'form.cart button[name="add-to-cart"], form.cart input[name="add-to-cart"], form.cart input[name="product_id"]'
+            );
+            wooProductId = (addBtn?.getAttribute("value") || "").trim();
+            const varInput = doc.querySelector('form.cart input[name="variation_id"]');
+            if (!wooVariantId && varInput?.getAttribute("value")) {
+              wooVariantId = varInput.getAttribute("value").trim();
+            }
+          }
+        }
+
+        if (wooProductId) {
+          const form = new URLSearchParams();
+          form.set("product_id", wooProductId);
+          form.set("quantity", String(qty));
+          if (wooVariantId && wooVariantId !== wooProductId) {
+            form.set("variation_id", wooVariantId);
+          }
+          const res = await fetch("/?wc-ajax=add_to_cart", {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: form.toString(),
           });
-          continue;
+          if (res.ok) {
+            results.push({
+              productId: item.productId,
+              name: item.name,
+              status: "added",
+              message: `Agregado (${qty} u.)`,
+            });
+            continue;
+          }
         }
       }
 
-      if (isTiendanube && item.supplierProductUrl) {
-        const prodRes = await fetch(item.supplierProductUrl, {
-          credentials: "include",
-        });
+      if (isTiendanube && urlInfo.sameDomain && urlInfo.path) {
+        const prodRes = await fetch(urlInfo.path, { credentials: "include" });
         if (prodRes.ok) {
           const prodHtml = await prodRes.text();
           const doc = new DOMParser().parseFromString(prodHtml, "text/html");
           const form = doc.querySelector("form.js-product-form, form[action*='/comprar']");
           if (form) {
-            const action = form.getAttribute("action") || "/comprar/";
+            const rawAction = form.getAttribute("action") || "/comprar/";
+            const actionPath = toSameOriginPath(rawAction).path || "/comprar/";
             const fd = new FormData(form);
             fd.set("quantity", String(qty));
             if (item.supplierVariantId) {
               fd.set("variant_id", item.supplierVariantId);
             }
-            const addRes = await fetch(action, {
+            const addRes = await fetch(actionPath, {
               method: "POST",
               credentials: "include",
+              headers: { "X-Requested-With": "XMLHttpRequest" },
               body: fd,
             });
             if (addRes.ok) {
@@ -649,6 +716,46 @@ export async function pageAddItemsToCart(items) {
                 message: `Agregado (${qty} u.)`,
               });
               continue;
+            }
+          }
+        }
+      }
+
+      // Fallback genérico para sitios propios con formulario de producto same-origin
+      if (urlInfo.sameDomain && urlInfo.path) {
+        const prodRes = await fetch(urlInfo.path, { credentials: "include" });
+        if (prodRes.ok) {
+          const prodHtml = await prodRes.text();
+          const doc = new DOMParser().parseFromString(prodHtml, "text/html");
+          const form = doc.querySelector(
+            "form[action*='cart'], form[action*='carrito'], form[action*='comprar'], form[action*='agregar'], form.cart"
+          );
+          if (form) {
+            const rawAction = form.getAttribute("action") || window.location.pathname;
+            const actionPath = toSameOriginPath(rawAction).path;
+            if (actionPath) {
+              const fd = new FormData(form);
+              const qtyField = form.querySelector(
+                'input[name*="qty" i], input[name*="quant" i], input[name*="cant" i], input[type="number"]'
+              );
+              if (qtyField?.getAttribute("name")) {
+                fd.set(qtyField.getAttribute("name"), String(qty));
+              }
+              const method = (form.getAttribute("method") || "POST").toUpperCase();
+              const addRes = await fetch(actionPath, {
+                method,
+                credentials: "include",
+                body: method === "GET" ? undefined : fd,
+              });
+              if (addRes.ok) {
+                results.push({
+                  productId: item.productId,
+                  name: item.name,
+                  status: "added",
+                  message: `Agregado (${qty} u.)`,
+                });
+                continue;
+              }
             }
           }
         }
