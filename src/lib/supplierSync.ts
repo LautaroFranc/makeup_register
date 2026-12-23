@@ -1,8 +1,12 @@
+import mongoose from "mongoose";
+import slugify from "slugify";
 import cloudinary from "@/config/cloudinary";
+import Category from "@/models/Category";
 import Product from "@/models/Product";
 import SaleProduct from "@/models/SaleProduct";
-import MerchandisePurchase from "@/models/MerchandisePurchase";
-import { parseMoney, round2 } from "@/lib/expensesHelpers";
+import MerchandisePurchase, { IMerchandiseItem } from "@/models/MerchandisePurchase";
+import { parseMoney, round2, toMoneyString } from "@/lib/expensesHelpers";
+import { generateArgentineBarcode } from "@/lib/barcodeUtils";
 
 /** Extracts normalized hostname without www. */
 export function extractDomain(rawUrl?: string): string {
@@ -158,6 +162,7 @@ export async function computeRestockSuggestions({
     MerchandisePurchase.find({
       user: userId,
       store: storeId,
+      status: { $ne: "pendiente" },
       "items.productId": { $in: productIds },
     })
       .select("purchaseDate items.productId")
@@ -269,4 +274,229 @@ export async function computeRestockSuggestions({
     if (b.dailyVelocity !== a.dailyVelocity) return b.dailyVelocity - a.dailyVelocity;
     return a.currentStock - b.currentStock;
   });
+}
+
+export interface SyncExecutionInput {
+  action: "restock" | "create";
+  productId?: string;
+  name: string;
+  quantity: number;
+  unitCost: number;
+  sellPrice?: number;
+  marginPercentage?: number;
+  category?: string;
+  brand?: string;
+  description?: string;
+  imageUrl?: string;
+  published?: boolean;
+  sku?: string;
+  variantId?: string;
+  productUrl?: string;
+  supplierDomain?: string;
+  updateBuyPrice?: boolean;
+}
+
+/** Ensures a category exists in the user's store when creating new products. */
+export async function ensureCategoryName(
+  userId: string,
+  storeId: string,
+  requestedName?: string
+): Promise<string> {
+  const clean = (requestedName || "").trim() || "General";
+  const existing = await Category.findOne({
+    user: userId,
+    store: storeId,
+    name: {
+      $regex: new RegExp(
+        `^${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+        "i"
+      ),
+    },
+  }).select("name");
+
+  if (existing) return existing.name;
+
+  const created = await Category.create({
+    name: clean,
+    description: "",
+    color: "#3B82F6",
+    icon: "📦",
+    user: userId,
+    store: storeId,
+    isActive: true,
+  });
+
+  return created.name;
+}
+
+/** Applies a confirmed restock or new product creation to the catalog. */
+export async function executeInventoryItem(params: {
+  userId: string;
+  storeId: string;
+  supplierName: string;
+  defaultSupplierDomain: string;
+  defaultUpdateBuyPrice: boolean;
+  item: SyncExecutionInput;
+}): Promise<{
+  kind: "restock" | "create";
+  purchaseItem: IMerchandiseItem;
+  summaryRecord: Record<string, unknown>;
+}> {
+  const {
+    userId,
+    storeId,
+    supplierName,
+    defaultSupplierDomain,
+    defaultUpdateBuyPrice,
+    item,
+  } = params;
+
+  const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
+  const unitCost = parseMoney(item.unitCost);
+  const cleanUrl = canonicalizeProductUrl(item.productUrl);
+  const itemDomain =
+    extractDomain(cleanUrl) ||
+    extractDomain(item.supplierDomain) ||
+    defaultSupplierDomain;
+  const cleanSku = (item.sku || "").trim();
+  const cleanVariant = (item.variantId || "").trim();
+
+  if (item.action === "restock") {
+    if (!item.productId || !mongoose.isValidObjectId(item.productId)) {
+      throw new Error(
+        `El producto "${item.name}" no tiene un ID válido del catálogo para reponer.`
+      );
+    }
+
+    const existing = await Product.findOne({
+      _id: item.productId,
+      user: userId,
+      store: storeId,
+    }).select("_id");
+
+    if (!existing) {
+      throw new Error(
+        `No encontré "${item.name}" en tu tienda para reponer.`
+      );
+    }
+
+    const updateSet: Record<string, unknown> = {
+      lastSupplierPrice: toMoneyString(unitCost),
+    };
+
+    const shouldUpdateBuyPrice =
+      item.updateBuyPrice !== undefined
+        ? Boolean(item.updateBuyPrice)
+        : defaultUpdateBuyPrice;
+    if (shouldUpdateBuyPrice && unitCost > 0) {
+      updateSet.buyPrice = toMoneyString(unitCost);
+    }
+
+    if (item.sellPrice !== undefined && parseMoney(item.sellPrice) > 0) {
+      updateSet.sellPrice = toMoneyString(item.sellPrice);
+    }
+
+    if (supplierName) updateSet.supplierName = supplierName;
+    if (itemDomain) updateSet.supplierDomain = itemDomain;
+    if (cleanUrl) updateSet.supplierProductUrl = cleanUrl;
+    if (cleanSku) updateSet.supplierSku = cleanSku;
+    if (cleanVariant) updateSet.supplierVariantId = cleanVariant;
+
+    const updated = await Product.findOneAndUpdate(
+      { _id: existing._id, user: userId, store: storeId },
+      { $inc: { stock: qty }, $set: updateSet },
+      { new: true }
+    ).select("_id name code stock buyPrice sellPrice");
+
+    const lineSubtotal = qty * unitCost;
+    return {
+      kind: "restock",
+      purchaseItem: {
+        productId: String(updated!._id),
+        productName: updated!.name,
+        productCode: updated!.code || "",
+        quantity: qty,
+        unitCost: toMoneyString(unitCost),
+        subtotal: toMoneyString(lineSubtotal),
+      },
+      summaryRecord: {
+        _id: String(updated!._id),
+        name: updated!.name,
+        code: updated!.code,
+        addedQty: qty,
+        newStock: updated!.stock,
+      },
+    };
+  }
+
+  const productName = (item.name || "").trim();
+  if (!productName) {
+    throw new Error("Cada producto nuevo debe tener nombre.");
+  }
+
+  const categoryName = await ensureCategoryName(userId, storeId, item.category);
+  const marginPct = Number.isFinite(Number(item.marginPercentage))
+    ? Math.max(0, Number(item.marginPercentage))
+    : 80;
+
+  const computedSellPrice =
+    item.sellPrice !== undefined && parseMoney(item.sellPrice) > 0
+      ? parseMoney(item.sellPrice)
+      : round2(unitCost * (1 + marginPct / 100));
+
+  const uploadedImage = await uploadRemoteImageToCloudinary(item.imageUrl);
+  const code = await generateNextProductCode();
+  const barcode = generateArgentineBarcode("EAN13");
+  const brand = (item.brand || "").trim();
+
+  const created = await Product.create({
+    name: productName,
+    description: (item.description || "").trim(),
+    brand,
+    brandSlug: brand ? slugify(brand, { lower: true, strict: true }) : "",
+    category: categoryName,
+    buyPrice: toMoneyString(unitCost),
+    sellPrice: toMoneyString(computedSellPrice),
+    wholesalePrice: toMoneyString(computedSellPrice),
+    discountedPrice: toMoneyString(computedSellPrice),
+    stock: qty,
+    code,
+    barcode,
+    image: uploadedImage || undefined,
+    images: uploadedImage ? [uploadedImage] : [],
+    attributes: {},
+    sections: [],
+    user: userId,
+    store: storeId,
+    published: item.published ?? true,
+    supplierName,
+    supplierDomain: itemDomain,
+    supplierProductUrl: cleanUrl,
+    supplierSku: cleanSku,
+    supplierVariantId: cleanVariant,
+    lastSupplierPrice: toMoneyString(unitCost),
+  });
+
+  const lineSubtotal = qty * unitCost;
+  return {
+    kind: "create",
+    purchaseItem: {
+      productId: String(created._id),
+      productName: created.name,
+      productCode: created.code,
+      quantity: qty,
+      unitCost: toMoneyString(unitCost),
+      subtotal: toMoneyString(lineSubtotal),
+    },
+    summaryRecord: {
+      _id: String(created._id),
+      name: created.name,
+      code: created.code,
+      category: created.category,
+      stock: created.stock,
+      buyPrice: created.buyPrice,
+      sellPrice: created.sellPrice,
+      image: created.image || null,
+    },
+  };
 }
