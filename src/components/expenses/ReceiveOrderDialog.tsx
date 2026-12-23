@@ -14,9 +14,18 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
-import { CheckCircle2, ImagePlus, Loader2, PackageCheck, Save, Trash2 } from "lucide-react";
+import {
+  CheckCircle2,
+  ImagePlus,
+  Loader2,
+  Package,
+  PackageCheck,
+  Save,
+  Trash2,
+} from "lucide-react";
 import { formatDate, formatToARS } from "@/lib/utils";
 import { CatalogProductOption, MerchandisePurchaseRecord } from "./types";
+import { SwipeToDeleteCard } from "./SwipeToDeleteCard";
 
 interface ReceiveDraftItem {
   index: number;
@@ -326,30 +335,50 @@ export function ReceiveOrderDialog({
         </DialogHeader>
 
         <form onSubmit={handleConfirm} className="space-y-4">
-          <div className="space-y-2.5 max-h-[45vh] overflow-y-auto pr-1">
+          <div className="space-y-3 max-h-[50vh] overflow-y-auto pr-1">
             {items.map((item, idx) => {
               const skipped = item.action === "skip";
               return (
-                <div
+                <SwipeToDeleteCard
                   key={item.index}
-                  className={`rounded-lg border p-3 space-y-2.5 ${
-                    skipped
-                      ? "bg-slate-50 opacity-55"
-                      : item.action === "create"
-                      ? "border-indigo-200 bg-indigo-50/30"
-                      : "border-emerald-200 bg-emerald-50/20"
-                  }`}
+                  disabled={skipped}
+                  deleteLabel="Soltar para quitar"
+                  onDelete={() => updateField(idx, "action", "skip")}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`rounded-lg border p-3.5 space-y-2.5 ${
+                      skipped
+                        ? "bg-slate-50 opacity-65"
+                        : item.action === "create"
+                        ? "border-indigo-200 bg-white"
+                        : "border-emerald-200 bg-white"
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
                       {item.imageUrl ? (
                         <img
                           src={item.imageUrl}
                           alt={item.name}
-                          className="h-10 w-10 rounded object-cover border shrink-0"
+                          className="h-14 w-14 rounded-lg object-cover border bg-slate-50 shrink-0"
                         />
-                      ) : null}
-                      <div className="min-w-0">
+                      ) : (
+                        <div className="flex h-14 w-14 items-center justify-center rounded-lg border bg-slate-100 text-slate-400 shrink-0">
+                          <Package className="h-6 w-6" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <p
+                            className={`font-semibold text-sm leading-snug ${
+                              skipped ? "line-through text-gray-500" : "text-gray-900"
+                            }`}
+                          >
+                            {item.name}
+                          </p>
+                          <Badge className="shrink-0 bg-slate-900 text-white hover:bg-slate-900 text-xs px-2 py-0.5">
+                            {item.quantity}×
+                          </Badge>
+                        </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge
                             variant="outline"
@@ -362,7 +391,7 @@ export function ReceiveOrderDialog({
                             }
                           >
                             {skipped
-                              ? "No llegó (omitir)"
+                              ? "Quitado (omitir)"
                               : item.action === "create"
                               ? "Crear producto nuevo"
                               : "Reponer stock"}
@@ -373,33 +402,39 @@ export function ReceiveOrderDialog({
                             </span>
                           )}
                         </div>
-                        <p className="font-semibold text-sm text-gray-900 mt-1">
-                          {item.name}
-                        </p>
                       </div>
                     </div>
 
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() =>
-                        updateField(
-                          idx,
-                          "action",
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                      <span className="text-[11px] text-gray-400 sm:hidden">
+                        {skipped ? "Producto quitado" : "Deslizá → para eliminar"}
+                      </span>
+                      <span className="hidden sm:inline" />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          updateField(
+                            idx,
+                            "action",
+                            skipped
+                              ? item.productId
+                                ? "restock"
+                                : "create"
+                              : "skip"
+                          )
+                        }
+                        className={`h-8 text-xs shrink-0 gap-1.5 ${
                           skipped
-                            ? item.productId
-                              ? "restock"
-                              : "create"
-                            : "skip"
-                        )
-                      }
-                      className="h-7 text-xs text-gray-500 hover:text-red-600 shrink-0 gap-1"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      {skipped ? "Incluir" : "No llegó"}
-                    </Button>
-                  </div>
+                            ? "text-emerald-700 border-emerald-200 bg-emerald-50 hover:bg-emerald-100"
+                            : "text-red-600 border-red-200 bg-red-50/70 hover:bg-red-100 hover:text-red-700"
+                        }`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {skipped ? "Incluir de nuevo" : "Eliminar"}
+                      </Button>
+                    </div>
 
                   {!skipped && (
                     <div className="space-y-2">
@@ -504,7 +539,8 @@ export function ReceiveOrderDialog({
                       )}
                     </div>
                   )}
-                </div>
+                  </div>
+                </SwipeToDeleteCard>
               );
             })}
           </div>

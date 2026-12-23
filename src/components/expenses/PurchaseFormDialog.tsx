@@ -20,10 +20,22 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Trash2, Loader2, PackagePlus, Link2, Sparkles, ImagePlus } from "lucide-react";
+import {
+  Plus,
+  Trash2,
+  Loader2,
+  PackagePlus,
+  Package,
+  Link2,
+  Sparkles,
+  ImagePlus,
+  ExternalLink,
+} from "lucide-react";
 import { formatToARS } from "@/lib/utils";
 import { CatalogProductOption, MerchandisePurchaseRecord } from "./types";
+import { SwipeToDeleteCard } from "./SwipeToDeleteCard";
 
 interface ItemDraft {
   productId: string; // "__custom__" for manual/new entry
@@ -37,6 +49,10 @@ interface ItemDraft {
   marginPercentage: string;
   sellPrice: string;
   supplierUrl: string;
+  supplierSku?: string;
+  supplierVariantId?: string;
+  supplierDomain?: string;
+  pendingAction?: "restock" | "create";
   imageUrl: string;
   description: string;
 }
@@ -49,6 +65,10 @@ interface PurchaseFormDialogProps {
   categories?: string[];
   editingPurchase?: MerchandisePurchaseRecord | null;
   onSaved: () => void;
+  onDeletePurchase?: (
+    purchase: MerchandisePurchaseRecord,
+    revertStock: boolean
+  ) => Promise<void>;
 }
 
 function todayInputValue(): string {
@@ -94,9 +114,12 @@ export function PurchaseFormDialog({
   categories = EMPTY_CATEGORIES,
   editingPurchase,
   onSaved,
+  onDeletePurchase,
 }: PurchaseFormDialogProps) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
+  const [confirmingDeleteWhole, setConfirmingDeleteWhole] = useState(false);
+  const [deletingWhole, setDeletingWhole] = useState(false);
   const [importingIdx, setImportingIdx] = useState<number | null>(null);
   const [uploadingImageIdx, setUploadingImageIdx] = useState<number | null>(null);
 
@@ -116,17 +139,35 @@ export function PurchaseFormDialog({
     if (!open) return;
 
     if (editingPurchase) {
+      const byId = new Map(catalogProducts.map((p) => [p._id, p]));
       setPurchaseDate(toDateInputValue(editingPurchase.purchaseDate));
       setSupplier(editingPurchase.supplier || "");
       setItems(
-        editingPurchase.items.map((it) => ({
-          ...EMPTY_ITEM,
-          productId: it.productId || "__custom__",
-          productName: it.productName,
-          productCode: it.productCode || "",
-          quantity: String(it.quantity),
-          unitCost: String(it.unitCost),
-        }))
+        editingPurchase.items.map((it) => {
+          const catProd = it.productId ? byId.get(it.productId) : undefined;
+          return {
+            ...EMPTY_ITEM,
+            productId: it.productId || "__custom__",
+            productName: it.productName,
+            productCode: it.productCode || "",
+            quantity: String(it.quantity),
+            unitCost: String(it.unitCost),
+            imageUrl: it.imageUrl || catProd?.image || "",
+            supplierUrl: it.supplierProductUrl || "",
+            supplierSku: it.supplierSku || "",
+            supplierVariantId: it.supplierVariantId || "",
+            supplierDomain: it.supplierDomain || "",
+            pendingAction: it.pendingAction,
+            category: it.category || "General",
+            brand: it.brand || "",
+            sellPrice: it.sellPrice || "0",
+            marginPercentage:
+              it.marginPercentage !== undefined
+                ? String(it.marginPercentage)
+                : "80",
+            description: it.description || "",
+          };
+        })
       );
       setShippingCost(editingPurchase.shippingCost || "0");
       setCommissionCost(editingPurchase.commissionCost || "0");
@@ -154,6 +195,8 @@ export function PurchaseFormDialog({
     }
     setProductFilter("");
     setImportingIdx(null);
+    setConfirmingDeleteWhole(false);
+    setDeletingWhole(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingPurchase]);
 
@@ -207,6 +250,7 @@ export function PurchaseFormDialog({
           productName: prod.name,
           productCode: prod.code || "",
           createInCatalog: false,
+          imageUrl: prod.image || item.imageUrl,
           unitCost:
             parseFloat(prod.buyPrice) > 0 ? prod.buyPrice : item.unitCost,
         };
@@ -485,6 +529,18 @@ export function PurchaseFormDialog({
         productCode: it.productCode.trim(),
         quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
         unitCost: Math.max(0, parseFloat(it.unitCost) || 0),
+        pendingAction: it.pendingAction,
+        sellPrice:
+          parseFloat(it.sellPrice) > 0 ? parseFloat(it.sellPrice) : undefined,
+        marginPercentage: parseFloat(it.marginPercentage) || undefined,
+        category: it.category || undefined,
+        brand: it.brand || undefined,
+        description: it.description || undefined,
+        imageUrl: it.imageUrl || undefined,
+        supplierProductUrl: it.supplierUrl || undefined,
+        supplierSku: it.supplierSku || undefined,
+        supplierVariantId: it.supplierVariantId || undefined,
+        supplierDomain: it.supplierDomain || undefined,
       }));
 
       const res = await fetch("/api/expenses/purchases", {
@@ -540,7 +596,7 @@ export function PurchaseFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[95vw] sm:max-w-3xl max-h-[90vh] overflow-y-auto p-4 sm:p-6 rounded-lg">
+      <DialogContent className="w-[96vw] sm:max-w-2xl max-h-[92vh] overflow-y-auto p-4 sm:p-6 rounded-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <PackagePlus className="h-5 w-5 text-blue-600" />
@@ -601,95 +657,157 @@ export function PurchaseFormDialog({
                 const lineSubtotal =
                   (parseInt(item.quantity, 10) || 0) *
                   (parseFloat(item.unitCost) || 0);
+                const catalogMatch =
+                  item.productId !== "__custom__"
+                    ? catalogProducts.find((p) => p._id === item.productId)
+                    : undefined;
+                const previewImg = item.imageUrl || catalogMatch?.image || "";
+                const canDeleteItem = items.length > 1;
 
                 return (
-                  <div
-                    key={idx}
-                    className="space-y-3 rounded-md border bg-white p-3"
+                  <SwipeToDeleteCard
+                    key={`${idx}-${item.productId}`}
+                    disabled={!canDeleteItem}
+                    onDelete={() => removeItemRow(idx)}
                   >
-                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-12 items-end">
-                      <div className="col-span-2 sm:col-span-5 space-y-1">
-                        <Label className="text-xs">Producto del catálogo</Label>
-                        <Select
-                          value={item.productId}
-                          onValueChange={(val) => handleSelectProduct(idx, val)}
-                        >
-                          <SelectTrigger className="h-9 text-xs">
-                            <SelectValue placeholder="Elegir producto..." />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="__custom__">
-                              + Producto nuevo / manual
-                            </SelectItem>
-                            {filteredProducts.map((p) => (
-                              <SelectItem key={p._id} value={p._id}>
-                                {p.name} {p.code ? `(${p.code})` : ""} — Stock:{" "}
-                                {p.stock}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        {item.productId === "__custom__" && (
-                          <Input
-                            placeholder="Nombre del producto..."
-                            value={item.productName}
-                            onChange={(e) =>
-                              updateItemField(idx, "productName", e.target.value)
-                            }
-                            className="mt-1.5 h-8 text-xs"
-                            required
+                    <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-3.5 shadow-xs">
+                      {/* Cabecera estilo ficha: foto grande + título + badge + botón Eliminar */}
+                      <div className="flex items-start gap-3">
+                        {previewImg ? (
+                          <img
+                            src={previewImg}
+                            alt={item.productName || "Producto"}
+                            className="h-14 w-14 rounded-lg object-cover border bg-slate-50 shrink-0"
                           />
+                        ) : (
+                          <div className="flex h-14 w-14 items-center justify-center rounded-lg border bg-slate-100 text-slate-400 shrink-0">
+                            <Package className="h-6 w-6" />
+                          </div>
                         )}
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-sm font-semibold leading-snug text-gray-900">
+                              {item.productName || "Nuevo producto"}
+                            </p>
+                            <Badge className="shrink-0 bg-slate-900 text-white hover:bg-slate-900 text-xs px-2 py-0.5">
+                              {Math.max(1, parseInt(item.quantity, 10) || 1)}×
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
+                            <span>
+                              Subtotal:{" "}
+                              <strong className="text-gray-900">
+                                {formatToARS(lineSubtotal)}
+                              </strong>
+                            </span>
+                            {item.productCode && (
+                              <span className="text-gray-400">
+                                · {item.productCode}
+                              </span>
+                            )}
+                          </div>
+                          {item.supplierUrl && (
+                            <a
+                              href={item.supplierUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline max-w-full truncate"
+                            >
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{item.supplierUrl}</span>
+                            </a>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="col-span-1 sm:col-span-2 space-y-1">
-                        <Label className="text-xs">Cantidad</Label>
-                        <Input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={item.quantity}
-                          onChange={(e) =>
-                            updateItemField(idx, "quantity", e.target.value)
-                          }
-                          className="h-9 text-xs"
-                          required
-                        />
-                      </div>
-
-                      <div className="col-span-1 sm:col-span-3 space-y-1">
-                        <Label className="text-xs">Costo unitario ($)</Label>
-                        <Input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={item.unitCost}
-                          onChange={(e) =>
-                            updateItemField(idx, "unitCost", e.target.value)
-                          }
-                          className="h-9 text-xs"
-                          required
-                        />
-                      </div>
-
-                      <div className="col-span-2 sm:col-span-2 flex items-center justify-between gap-2 pb-1">
-                        <span className="text-xs font-semibold text-gray-700">
-                          {formatToARS(lineSubtotal)}
-                        </span>
-                        {items.length > 1 && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-red-500 hover:bg-red-50 hover:text-red-700"
-                            onClick={() => removeItemRow(idx)}
-                            title="Quitar fila"
+                      {/* Controles de edición de la ficha */}
+                      <div className="space-y-2.5 pt-1 border-t border-slate-100">
+                        <div className="space-y-1">
+                          <Label className="text-xs">Producto del catálogo</Label>
+                          <Select
+                            value={item.productId}
+                            onValueChange={(val) => handleSelectProduct(idx, val)}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
+                            <SelectTrigger className="h-9 text-xs bg-slate-50/70">
+                              <SelectValue placeholder="Elegir producto..." />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="__custom__">
+                                + Producto nuevo / manual
+                              </SelectItem>
+                              {filteredProducts.map((p) => (
+                                <SelectItem key={p._id} value={p._id}>
+                                  {p.name} {p.code ? `(${p.code})` : ""} — Stock:{" "}
+                                  {p.stock}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                          {item.productId === "__custom__" && (
+                            <Input
+                              placeholder="Nombre del producto..."
+                              value={item.productName}
+                              onChange={(e) =>
+                                updateItemField(idx, "productName", e.target.value)
+                              }
+                              className="mt-1.5 h-9 text-xs"
+                              required
+                            />
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="space-y-1">
+                            <Label className="text-xs">Cantidad</Label>
+                            <Input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={item.quantity}
+                              onChange={(e) =>
+                                updateItemField(idx, "quantity", e.target.value)
+                              }
+                              className="h-9 text-xs font-semibold"
+                              required
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <Label className="text-xs">Costo unitario ($)</Label>
+                            <Input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={item.unitCost}
+                              onChange={(e) =>
+                                updateItemField(idx, "unitCost", e.target.value)
+                              }
+                              className="h-9 text-xs font-semibold"
+                              required
+                            />
+                          </div>
+                        </div>
+
+                        {canDeleteItem && (
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] text-gray-400 sm:hidden">
+                              Deslizá → para eliminar
+                            </span>
+                            <span className="hidden sm:inline" />
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => removeItemRow(idx)}
+                              className="h-8 gap-1.5 border-red-200 bg-red-50/70 text-xs font-semibold text-red-600 hover:bg-red-100 hover:text-red-700"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Eliminar producto
+                            </Button>
+                          </div>
                         )}
                       </div>
-                    </div>
 
                     {/* Opciones rápidas para dar de alta un producto nuevo directo */}
                     {!editingPurchase && item.productId === "__custom__" && (
@@ -856,7 +974,8 @@ export function PurchaseFormDialog({
                         )}
                       </div>
                     )}
-                  </div>
+                    </div>
+                  </SwipeToDeleteCard>
                 );
               })}
             </div>
@@ -973,18 +1092,60 @@ export function PurchaseFormDialog({
             </div>
           </div>
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => onOpenChange(false)}
-            >
-              Cancelar
-            </Button>
-            <Button type="submit" disabled={saving} className="gap-2">
-              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-              {editingPurchase ? "Guardar cambios" : "Registrar compra"}
-            </Button>
+          <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-between gap-2">
+            {editingPurchase && onDeletePurchase ? (
+              <Button
+                type="button"
+                variant={confirmingDeleteWhole ? "destructive" : "outline"}
+                disabled={saving || deletingWhole}
+                onClick={async () => {
+                  if (!confirmingDeleteWhole) {
+                    setConfirmingDeleteWhole(true);
+                    return;
+                  }
+                  try {
+                    setDeletingWhole(true);
+                    await onDeletePurchase(
+                      editingPurchase,
+                      Boolean(editingPurchase.stockUpdated)
+                    );
+                    onOpenChange(false);
+                  } finally {
+                    setDeletingWhole(false);
+                    setConfirmingDeleteWhole(false);
+                  }
+                }}
+                className={
+                  confirmingDeleteWhole
+                    ? "gap-1.5"
+                    : "gap-1.5 border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                }
+              >
+                {deletingWhole ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4" />
+                )}
+                {confirmingDeleteWhole
+                  ? "¿Confirmar eliminar compra?"
+                  : "Eliminar compra"}
+              </Button>
+            ) : (
+              <span />
+            )}
+            <div className="flex flex-col-reverse sm:flex-row gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => onOpenChange(false)}
+              >
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={saving || deletingWhole} className="gap-2">
+                {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                {editingPurchase ? "Guardar cambios" : "Registrar compra"}
+              </Button>
+            </div>
           </DialogFooter>
         </form>
       </DialogContent>

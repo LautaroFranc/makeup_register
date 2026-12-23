@@ -21,6 +21,19 @@ interface RawItemInput {
   productCode?: string;
   quantity?: number | string;
   unitCost?: number | string;
+  pendingAction?: "restock" | "create";
+  sellPrice?: number | string;
+  marginPercentage?: number;
+  category?: string;
+  brand?: string;
+  description?: string;
+  imageUrl?: string;
+  supplierSku?: string;
+  supplierVariantId?: string;
+  supplierProductUrl?: string;
+  supplierDomain?: string;
+  published?: boolean;
+  updateBuyPrice?: boolean;
 }
 
 /** Validates and normalizes purchase items, verifying any linked catalog products belong to the user's store. */
@@ -42,7 +55,9 @@ async function normalizePurchaseItems(
         _id: { $in: productIds },
         user: userId,
         store: storeId,
-      }).select("_id name code")
+      }).select(
+        "_id name code image images supplierSku supplierVariantId supplierProductUrl supplierDomain"
+      )
     : [];
   const productMap = new Map(
     catalogProducts.map((p) => [String(p._id), p])
@@ -78,6 +93,47 @@ async function normalizePurchaseItems(
       quantity: qty,
       unitCost: toMoneyString(unitCostNum),
       subtotal: toMoneyString(subtotalNum),
+      ...(raw?.pendingAction ? { pendingAction: raw.pendingAction } : {}),
+      ...(raw?.sellPrice !== undefined && parseMoney(raw.sellPrice) > 0
+        ? { sellPrice: toMoneyString(raw.sellPrice) }
+        : {}),
+      ...(raw?.marginPercentage !== undefined
+        ? { marginPercentage: Number(raw.marginPercentage) }
+        : {}),
+      ...(raw?.category ? { category: String(raw.category).trim() } : {}),
+      ...(raw?.brand ? { brand: String(raw.brand).trim() } : {}),
+      ...(raw?.description
+        ? { description: String(raw.description).trim() }
+        : {}),
+      imageUrl:
+        (raw?.imageUrl || "").trim() ||
+        linkedProduct?.images?.[0] ||
+        linkedProduct?.image ||
+        undefined,
+      supplierSku:
+        (raw?.supplierSku || linkedProduct?.supplierSku || "").trim() ||
+        undefined,
+      supplierVariantId:
+        (
+          raw?.supplierVariantId ||
+          linkedProduct?.supplierVariantId ||
+          ""
+        ).trim() || undefined,
+      supplierProductUrl:
+        (
+          raw?.supplierProductUrl ||
+          linkedProduct?.supplierProductUrl ||
+          ""
+        ).trim() || undefined,
+      supplierDomain:
+        (raw?.supplierDomain || linkedProduct?.supplierDomain || "").trim() ||
+        undefined,
+      ...(raw?.published !== undefined
+        ? { published: Boolean(raw.published) }
+        : {}),
+      ...(raw?.updateBuyPrice !== undefined
+        ? { updateBuyPrice: Boolean(raw.updateBuyPrice) }
+        : {}),
     });
   }
 

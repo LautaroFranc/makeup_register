@@ -812,6 +812,7 @@ export default function ExpensesPage() {
         catalogProducts={summary?.catalogProducts || []}
         editingPurchase={editingPurchase}
         onSaved={loadAll}
+        onDeletePurchase={handleDeletePurchase}
       />
 
       <OperatingExpenseDialog
