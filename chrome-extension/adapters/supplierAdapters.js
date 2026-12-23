@@ -7,6 +7,7 @@ export async function pageReadSupplierCart(customConfig) {
   function parseArgPrice(raw) {
     if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
     const str = String(raw || "")
+      .replace(/\s+/g, "")
       .replace(/[^\d.,-]/g, "")
       .trim();
     if (!str) return 0;
@@ -29,6 +30,37 @@ export async function pageReadSupplierCart(customConfig) {
     return parseFloat(str.replace(/,/g, "")) || 0;
   }
 
+  function extractPricesFromElement(el) {
+    if (!el) return [];
+    const clone = el.cloneNode(true);
+    // Ignorar precios tachados / anteriores
+    clone
+      .querySelectorAll(
+        "del, s, strike, [class*='compare'], [class*='tachado'], [class*='old'], [class*='before'], [class*='was']"
+      )
+      .forEach((n) => n.remove());
+
+    const attrPrice =
+      el.getAttribute?.("data-unit-price") ||
+      el.getAttribute?.("data-price") ||
+      el.getAttribute?.("data-item-price") ||
+      el.getAttribute?.("content");
+    if (attrPrice) {
+      const p = parseArgPrice(attrPrice);
+      if (p > 0) return [p];
+    }
+
+    // Colapsar saltos de línea y espacios entre "$" / "ARS" y los dígitos
+    const text = (clone.textContent || "").replace(/\s+/g, " ").trim();
+    const matches = text.match(/(?:\$|ARS\s*\$?|USD\s*\$?)\s*[\d.,]+/gi) || [];
+    const out = [];
+    for (const m of matches) {
+      const val = parseArgPrice(m);
+      if (val > 0) out.push(val);
+    }
+    return out;
+  }
+
   function absUrl(href) {
     if (!href) return "";
     try {
@@ -44,6 +76,7 @@ export async function pageReadSupplierCart(customConfig) {
       return "shopify";
     }
     if (
+      window.LS ||
       html.includes("tiendanube") ||
       html.includes("nuvemshop") ||
       doc.querySelector('[data-store*="cart"]')
@@ -123,6 +156,45 @@ export async function pageReadSupplierCart(customConfig) {
     }
   }
 
+  // 2B. TIENDANUBE (objeto global window.LS.cart cuando está disponible)
+  if (platform === "tiendanube" && window.LS?.cart?.items?.length) {
+    try {
+      for (const it of window.LS.cart.items) {
+        const rawUnit = Number(it.unit_price ?? it.price ?? 0);
+        // Tiendanube suele guardar precios en centavos si es entero grande cuando subtotal_number difiere,
+        // pero si tiene string formateado preferimos validar escala
+        let unitCost = rawUnit;
+        if (it.unit_price_short) {
+          const parsedShort = parseArgPrice(it.unit_price_short);
+          if (parsedShort > 0) unitCost = parsedShort;
+        } else if (rawUnit > 0 && it.subtotal_short) {
+          const qty = Math.max(1, Number(it.quantity) || 1);
+          const parsedSub = parseArgPrice(it.subtotal_short);
+          if (parsedSub > 0 && Math.abs(rawUnit / 100 - parsedSub / qty) < 1) {
+            unitCost = Number((rawUnit / 100).toFixed(2));
+          }
+        }
+
+        items.push({
+          name: it.name || it.product_name || "",
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          unitCost: Number(unitCost.toFixed(2)),
+          sku: String(it.sku || it.product_id || ""),
+          variantId: String(it.variant_id || it.id || ""),
+          productUrl: absUrl(it.url || it.product_url),
+          imageUrl: absUrl(it.featured_image?.url || it.image),
+          brand: "",
+          description: it.variant_name || "",
+        });
+      }
+      if (items.length > 0) {
+        return { platform: "tiendanube-ls", domain, items };
+      }
+    } catch {
+      // continuar con extracción DOM
+    }
+  }
+
   // 3. SELECTORES PERSONALIZADOS POR DOMINIO (si el usuario los configuró)
   if (customConfig && customConfig.rowSelector) {
     const rows = document.querySelectorAll(customConfig.rowSelector);
@@ -142,8 +214,9 @@ export async function pageReadSupplierCart(customConfig) {
       const name = (nameEl?.textContent || "").trim();
       if (!name) continue;
       const qty = qtyEl ? parseInt(qtyEl.value || qtyEl.textContent || "1", 10) || 1 : 1;
-      let unitCost = parseArgPrice(priceEl?.textContent || "0");
-      if (customConfig.priceIsLineTotal && qty > 1) {
+      const pricesFound = priceEl ? extractPricesFromElement(priceEl) : extractPricesFromElement(row);
+      let unitCost = pricesFound[0] || parseArgPrice(priceEl?.textContent || "0");
+      if (customConfig.priceIsLineTotal && qty > 1 && unitCost > 0) {
         unitCost = Number((unitCost / qty).toFixed(2));
       }
 
@@ -185,7 +258,6 @@ export async function pageReadSupplierCart(customConfig) {
     let matchedRows = [];
     for (const sel of selectorCandidates) {
       const nodes = Array.from(doc.querySelectorAll(sel));
-      // Filtrar filas que parezcan reales (tienen texto y algún número/precio)
       const valid = nodes.filter((n) => {
         const text = (n.textContent || "").trim();
         return text.length > 4 && /\$\s*\d|[\d.,]{2,}/.test(text);
@@ -224,30 +296,62 @@ export async function pageReadSupplierCart(customConfig) {
         }
       }
 
-      // Buscar precio unitario preferentemente; si solo hay subtotal de línea, dividir por quantity
+      // Buscar precio unitario preferentemente
       const unitPriceEl = row.querySelector(
-        ".js-cart-item-unit-price, td.product-price, .unit-price, [data-unit-price]"
+        ".js-cart-item-unit-price, [data-unit-price], [data-item-price], td.product-price, .unit-price, .precio-unitario, .cart-item-price"
       );
-      const linePriceEl = row.querySelector(
-        ".js-cart-item-subtotal, td.product-subtotal, [class*='price'], [class*='precio']"
+      const subtotalEl = row.querySelector(
+        ".js-cart-item-subtotal, td.product-subtotal, [data-subtotal], [class*='subtotal'], [class*='item-total']"
+      );
+      const genericPriceEl = row.querySelector(
+        "[data-price], [class*='price']:not([class*='compare']), [class*='precio']:not([class*='compare']), .amount"
       );
 
       let unitCost = 0;
+
       if (unitPriceEl) {
-        unitCost = parseArgPrice(
-          unitPriceEl.getAttribute("data-unit-price") || unitPriceEl.textContent
-        );
-      } else if (linePriceEl) {
-        const linePrice = parseArgPrice(linePriceEl.textContent);
-        unitCost = quantity > 1 ? Number((linePrice / quantity).toFixed(2)) : linePrice;
-      } else {
-        const priceMatches = (row.textContent || "").match(/\$\s*[\d.,]+/g);
-        if (priceMatches?.length) {
-          const pVal = parseArgPrice(priceMatches[0]);
+        unitCost = extractPricesFromElement(unitPriceEl)[0] || 0;
+      }
+
+      if (unitCost <= 0 && genericPriceEl && genericPriceEl !== subtotalEl) {
+        const candidates = extractPricesFromElement(genericPriceEl);
+        if (candidates.length > 0) {
+          // Si genericPriceEl tiene clase subtotal/total y qty > 1, dividir
+          const cls = String(genericPriceEl.className || "").toLowerCase();
+          const val = candidates[0];
           unitCost =
-            priceMatches.length === 1 && quantity > 1
-              ? Number((pVal / quantity).toFixed(2))
-              : pVal;
+            (cls.includes("subtotal") || cls.includes("total")) && quantity > 1
+              ? Number((val / quantity).toFixed(2))
+              : val;
+        }
+      }
+
+      if (unitCost <= 0 && subtotalEl) {
+        const subVal = extractPricesFromElement(subtotalEl)[0] || 0;
+        if (subVal > 0) {
+          unitCost =
+            quantity > 1 ? Number((subVal / quantity).toFixed(2)) : subVal;
+        }
+      }
+
+      // Último fallback: escanear todos los precios visibles dentro de la fila
+      if (unitCost <= 0) {
+        const allRowPrices = extractPricesFromElement(row);
+        if (allRowPrices.length >= 2 && quantity > 1) {
+          // Buscar par donde p2 ≈ p1 * quantity (unitario y subtotal)
+          const unitMatch = allRowPrices.find((p1) =>
+            allRowPrices.some(
+              (p2) => p2 > p1 && Math.abs(p2 - p1 * quantity) <= p1 * 0.05
+            )
+          );
+          unitCost = unitMatch || allRowPrices[0];
+        } else if (allRowPrices.length >= 1) {
+          const val = allRowPrices[0];
+          // En tablas o carritos con un solo monto por fila suele ser el subtotal de esa línea
+          unitCost =
+            quantity > 1 && allRowPrices.length === 1
+              ? Number((val / quantity).toFixed(2))
+              : val;
         }
       }
 
@@ -287,7 +391,7 @@ export async function pageReadSupplierCart(customConfig) {
 
   let domItems = extractFromDocument(document);
 
-  // Si estamos en Tiendanube y en la página actual no se ve el carrito abierto, intentamos leer /cart
+  // Si estamos en Tiendanube/WooCommerce y no se ve el carrito en la página actual, leemos /cart
   if (domItems.length === 0 && (platform === "tiendanube" || platform === "woocommerce")) {
     const cartPath = platform === "tiendanube" ? "/cart" : "/carrito";
     try {
@@ -310,7 +414,7 @@ export async function pageReadSupplierCart(customConfig) {
 export async function pageCaptureCurrentProduct() {
   function parseArgPrice(raw) {
     if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
-    const str = String(raw || "").replace(/[^\d.,-]/g, "").trim();
+    const str = String(raw || "").replace(/\s+/g, "").replace(/[^\d.,-]/g, "").trim();
     if (!str) return 0;
     const lastComma = str.lastIndexOf(",");
     const lastDot = str.lastIndexOf(".");
@@ -396,12 +500,17 @@ export async function pageCaptureCurrentProduct() {
     ? jsonLdProduct.offers[0]
     : jsonLdProduct?.offers;
   const priceEl = document.querySelector(
-    "#price_display, .js-price-display, .woocommerce-Price-amount, [itemprop='price'], [class*='product-price']"
+    "#price_display, .js-price-display, .price ins .woocommerce-Price-amount, .woocommerce-Price-amount, [itemprop='price'], [data-product-price], [class*='product-price']:not(del):not(s), [class*='price']:not(del):not(s):not([class*='compare'])"
   );
   const unitCost =
     parseArgPrice(offer?.price ?? offer?.lowPrice) ||
     parseArgPrice(og("product:price:amount") || og("og:price:amount")) ||
-    parseArgPrice(priceEl?.textContent || "0");
+    parseArgPrice(
+      priceEl?.getAttribute?.("content") ||
+        priceEl?.getAttribute?.("data-product-price") ||
+        priceEl?.textContent ||
+        "0"
+    );
 
   const brand =
     typeof jsonLdProduct?.brand === "string"
@@ -449,6 +558,7 @@ export async function pageAddItemsToCart(items) {
     html.includes("woocommerce") ||
     Boolean(document.querySelector(".woocommerce"));
   const isTiendanube =
+    Boolean(window.LS) ||
     html.includes("tiendanube") ||
     html.includes("nuvemshop") ||
     Boolean(document.querySelector('[data-store*="cart"]'));
@@ -512,7 +622,6 @@ export async function pageAddItemsToCart(items) {
       }
 
       if (isTiendanube && item.supplierProductUrl) {
-        // Leer la ficha del producto del proveedor para extraer su form /comprar/
         const prodRes = await fetch(item.supplierProductUrl, {
           credentials: "include",
         });

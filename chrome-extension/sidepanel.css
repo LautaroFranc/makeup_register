@@ -177,6 +177,12 @@ button:disabled {
   color: #0f172a;
 }
 
+.btn-danger {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
+}
+
 .btn-icon {
   background: #f1f5f9;
   border: 1px solid #cbd5e1;
@@ -383,6 +389,37 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.img-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.img-upload-row input[type="text"] {
+  flex: 1;
+}
+
+.btn-upload-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.btn-upload-inline:hover {
+  background: #f8fafc;
 }
 
 .hidden {

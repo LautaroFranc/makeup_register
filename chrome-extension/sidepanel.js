@@ -15,6 +15,7 @@ const state = {
   cartItems: [],
   restockSuggestions: [],
   pendingPurchases: [],
+  editingPending: null,
   capturedProduct: null,
   domainSelectors: {},
   cartCategoryFilter: "all",
@@ -76,6 +77,60 @@ async function saveStorage() {
   });
 }
 
+async function saveCartDraft() {
+  try {
+    await chrome.storage.local.set({
+      cartDraft: {
+        storeId: state.storeId,
+        supplier: $("sync-supplier")?.value || "",
+        date: $("sync-date")?.value || todayISO(),
+        shipping: $("sync-shipping")?.value || "0",
+        commission: $("sync-commission")?.value || "0",
+        categories: state.categories,
+        catalogOptions: state.catalogOptions,
+        cartItems: state.cartItems,
+      },
+    });
+  } catch (err) {
+    console.warn("No se pudo guardar borrador del carrito:", err);
+  }
+}
+
+async function clearCartDraft() {
+  state.cartItems = [];
+  await chrome.storage.local.remove("cartDraft");
+  $("cart-results").classList.add("hidden");
+  updateCartControlsState();
+}
+
+async function uploadImageFileToSystem(file) {
+  if (!file) return null;
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error("La imagen supera el límite de 5 MB.");
+  }
+  const base = state.apiBase.replace(/\/+$/, "");
+  const fd = new FormData();
+  fd.append("image", file);
+  const res = await fetch(`${base}/api/supplier-sync/upload-image`, {
+    method: "POST",
+    headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+    body: fd,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success || !data.url) {
+    throw new Error(data.error || "No se pudo subir la imagen.");
+  }
+  return data.url;
+}
+
+function updateCartControlsState() {
+  const hasItems = state.cartItems.length > 0;
+  $("read-cart-btn").textContent = hasItems
+    ? "Actualizar lectura (conservar seleccionados)"
+    : "Leer Carrito de esta Pestaña";
+  $("clear-cart-btn").classList.toggle("hidden", !hasItems);
+}
+
 async function loadStorage() {
   const saved = await chrome.storage.local.get([
     "apiBase",
@@ -83,6 +138,7 @@ async function loadStorage() {
     "userName",
     "storeId",
     "domainSelectors",
+    "cartDraft",
   ]);
   if (saved.apiBase) state.apiBase = saved.apiBase;
   if (saved.token) state.token = saved.token;
@@ -92,6 +148,24 @@ async function loadStorage() {
 
   $("api-base").value = state.apiBase;
   $("sync-date").value = todayISO();
+
+  if (
+    saved.cartDraft &&
+    Array.isArray(saved.cartDraft.cartItems) &&
+    saved.cartDraft.cartItems.length > 0
+  ) {
+    state.categories = saved.cartDraft.categories || [];
+    state.catalogOptions = saved.cartDraft.catalogOptions || [];
+    state.cartItems = saved.cartDraft.cartItems;
+    $("sync-supplier").value = saved.cartDraft.supplier || "";
+    $("sync-date").value = saved.cartDraft.date || todayISO();
+    $("sync-shipping").value = saved.cartDraft.shipping || "0";
+    $("sync-commission").value = saved.cartDraft.commission || "0";
+    $("cart-results").classList.remove("hidden");
+    renderCartItems();
+    updateCartSummary();
+  }
+  updateCartControlsState();
 }
 
 function updateConnectionUI() {
@@ -238,8 +312,16 @@ function updateCartSummary() {
     ).toFixed(2)}`;
 }
 
-$("sync-shipping").addEventListener("input", updateCartSummary);
-$("sync-commission").addEventListener("input", updateCartSummary);
+$("sync-shipping").addEventListener("input", () => {
+  updateCartSummary();
+  saveCartDraft();
+});
+$("sync-commission").addEventListener("input", () => {
+  updateCartSummary();
+  saveCartDraft();
+});
+$("sync-supplier").addEventListener("input", saveCartDraft);
+$("sync-date").addEventListener("change", saveCartDraft);
 
 function syncCategoryDatalist() {
   const dl = $("ext-categories-datalist");
@@ -310,6 +392,42 @@ function buildCartItemCard(item, idx) {
     ? `<img src="${item.incoming.imageUrl}" class="item-img" />`
     : `<div class="item-img"></div>`;
 
+  const selectedCatalog =
+    state.catalogOptions.find((p) => p._id === item.productId) ||
+    item.matchedProduct ||
+    null;
+
+  let costNoticeHtml = "";
+  if (item.action === "restock") {
+    const prevBuy = Number(selectedCatalog?.buyPrice) || 0;
+    const newCost = Number(item.unitCost) || 0;
+    if (newCost <= 0) {
+      costNoticeHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;background:#fef3c7;color:#92400e;border-radius:6px;padding:5px 8px;font-size:11px">
+          <span>⚠ No se detectó precio en la web. Ingresalo arriba.</span>
+          ${
+            prevBuy > 0
+              ? `<button type="button" data-idx="${idx}" data-cost="${prevBuy}" class="use-prev-cost-btn" style="padding:2px 6px;font-size:10px;background:#fff;border:1px solid #f59e0b;color:#92400e">Usar $${prevBuy}</button>`
+              : ""
+          }
+        </div>
+      `;
+    } else if (prevBuy > 0 && Math.abs(newCost - prevBuy) >= 0.01) {
+      const diffPct = Math.round(((newCost - prevBuy) / prevBuy) * 100);
+      const isUp = diffPct > 0;
+      costNoticeHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;background:${
+          isUp ? "#fef2f2" : "#ecfdf5"
+        };color:${isUp ? "#991b1b" : "#065f46"};border-radius:6px;padding:5px 8px;font-size:11px">
+          <span>Costo ant: <strong>$${prevBuy}</strong> → Proveedor: <strong>$${newCost}</strong></span>
+          <strong>${isUp ? `+${diffPct}%` : `${diffPct}%`}</strong>
+        </div>
+      `;
+    } else if (prevBuy > 0) {
+      costNoticeHtml = `<div style="font-size:11px;color:#64748b">Costo anterior en catálogo: $${prevBuy}</div>`;
+    }
+  }
+
   card.innerHTML = `
     <div class="item-top">
       ${imgHtml}
@@ -317,8 +435,8 @@ function buildCartItemCard(item, idx) {
         <div class="item-title">${escapeHtml(item.incoming.name)}</div>
         <span class="badge ${badgeClass}">${badgeLabel}</span>
         ${
-          item.matchedProduct
-            ? `<span style="font-size:11px;color:#64748b"> Stock actual: ${item.matchedProduct.stock}</span>`
+          selectedCatalog
+            ? `<span style="font-size:11px;color:#64748b"> Stock actual: ${selectedCatalog.stock}</span>`
             : ""
         }
       </div>
@@ -335,18 +453,22 @@ function buildCartItemCard(item, idx) {
         </select>
       </div>
       <div class="field">
-        <label>Cantidad / Costo ($)</label>
+        <label>Cantidad / Costo Prov. ($)</label>
         <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:4px">
           <input type="number" min="1" data-idx="${idx}" class="item-qty-inp" value="${item.quantity}" />
           <input type="number" min="0" step="0.01" data-idx="${idx}" class="item-cost-inp" value="${item.unitCost}" />
         </div>
       </div>
     </div>
+    ${costNoticeHtml}
   `;
 
   if (item.action === "restock") {
     const wrap = document.createElement("div");
-    wrap.className = "field";
+    wrap.style.display = "flex";
+    wrap.style.flexDirection = "column";
+    wrap.style.gap = "6px";
+
     const optsHtml = state.catalogOptions
       .map(
         (p) =>
@@ -356,30 +478,64 @@ function buildCartItemCard(item, idx) {
       )
       .join("");
     wrap.innerHTML = `
-      <label>Producto en tu catálogo</label>
-      <select data-idx="${idx}" class="item-prod-sel">
-        <option value="">-- Elegir producto --</option>
-        ${optsHtml}
-      </select>
+      <div class="field" style="margin-bottom:0">
+        <label>Producto en tu catálogo</label>
+        <select data-idx="${idx}" class="item-prod-sel">
+          <option value="">-- Elegir producto --</option>
+          ${optsHtml}
+        </select>
+      </div>
+      <label class="checkbox-inline" style="font-size:11px">
+        <input type="checkbox" data-idx="${idx}" class="item-update-sell-chk" ${
+          item.updateSellPrice ? "checked" : ""
+        } />
+        Actualizar precio de venta (actual: $${Number(selectedCatalog?.sellPrice || 0)})
+      </label>
+      <div class="field-row ${item.updateSellPrice ? "" : "hidden"}">
+        <div class="field" style="margin-bottom:0">
+          <label>Margen % sobre costo</label>
+          <input type="number" min="0" data-idx="${idx}" class="item-margin-inp" value="${item.marginPercentage}" />
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label>Nuevo P. Venta ($)</label>
+          <input type="number" min="0" step="0.01" data-idx="${idx}" class="item-sell-inp" value="${item.sellPrice}" />
+        </div>
+      </div>
     `;
     card.appendChild(wrap);
   }
 
   if (item.action === "create" || item.action === "future") {
     const wrap = document.createElement("div");
-    wrap.className = "field-row";
+    wrap.style.display = "flex";
+    wrap.style.flexDirection = "column";
+    wrap.style.gap = "6px";
     wrap.innerHTML = `
-      <div class="field">
-        <label>Categoría</label>
-        <input type="text" list="ext-categories-datalist" data-idx="${idx}" class="item-cat-inp" value="${escapeHtml(
+      <div class="field-row">
+        <div class="field" style="margin-bottom:0">
+          <label>Categoría</label>
+          <input type="text" list="ext-categories-datalist" data-idx="${idx}" class="item-cat-inp" value="${escapeHtml(
       item.category || "General"
     )}" placeholder="Elegir o escribir..." />
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label>Margen % / P. Venta ($)</label>
+          <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:4px">
+            <input type="number" min="0" data-idx="${idx}" class="item-margin-inp" value="${item.marginPercentage}" />
+            <input type="number" min="0" step="0.01" data-idx="${idx}" class="item-sell-inp" value="${item.sellPrice}" />
+          </div>
+        </div>
       </div>
-      <div class="field">
-        <label>Margen % / P. Venta ($)</label>
-        <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:4px">
-          <input type="number" min="0" data-idx="${idx}" class="item-margin-inp" value="${item.marginPercentage}" />
-          <input type="number" min="0" step="0.01" data-idx="${idx}" class="item-sell-inp" value="${item.sellPrice}" />
+      <div class="field" style="margin-bottom:0">
+        <label>Imagen (se sube aunque quede pendiente)</label>
+        <div class="img-upload-row">
+          <input type="text" data-idx="${idx}" class="item-img-inp" value="${escapeHtml(
+      item.incoming.imageUrl || ""
+    )}" placeholder="https://... o subí archivo" />
+          <label class="btn-upload-inline">
+            Subir foto
+            <input type="file" accept="image/*" data-idx="${idx}" class="item-img-file hidden" />
+          </label>
         </div>
       </div>
     `;
@@ -462,8 +618,10 @@ function renderCartItems() {
     el.addEventListener("change", (e) => {
       const idx = Number(e.target.dataset.idx);
       state.cartItems[idx].action = e.target.value;
+      state.cartItems[idx].userSelected = true;
       renderCartItems();
       updateCartSummary();
+      saveCartDraft();
     });
   });
 
@@ -471,7 +629,9 @@ function renderCartItems() {
     el.addEventListener("input", (e) => {
       const idx = Number(e.target.dataset.idx);
       state.cartItems[idx].quantity = Math.max(1, parseInt(e.target.value, 10) || 1);
+      state.cartItems[idx].userEditedQty = true;
       updateCartSummary();
+      saveCartDraft();
     });
   });
 
@@ -480,19 +640,70 @@ function renderCartItems() {
       const idx = Number(e.target.dataset.idx);
       const cost = Math.max(0, parseFloat(e.target.value) || 0);
       state.cartItems[idx].unitCost = cost;
-      const m = state.cartItems[idx].marginPercentage || 80;
-      state.cartItems[idx].sellPrice = Number((cost * (1 + m / 100)).toFixed(2));
-      const sellEl = container.querySelector(`.item-sell-inp[data-idx="${idx}"]`);
-      if (sellEl) sellEl.value = state.cartItems[idx].sellPrice;
+      state.cartItems[idx].userEditedCost = true;
+      const it = state.cartItems[idx];
+      if (it.action !== "restock" || it.updateSellPrice) {
+        const m = it.marginPercentage || 80;
+        it.sellPrice = Number((cost * (1 + m / 100)).toFixed(2));
+        const sellEl = container.querySelector(`.item-sell-inp[data-idx="${idx}"]`);
+        if (sellEl) sellEl.value = it.sellPrice;
+      }
       updateCartSummary();
+      saveCartDraft();
+    });
+  });
+
+  container.querySelectorAll(".use-prev-cost-btn").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      const idx = Number(e.target.dataset.idx);
+      const prevCost = parseFloat(e.target.dataset.cost) || 0;
+      state.cartItems[idx].unitCost = prevCost;
+      state.cartItems[idx].userEditedCost = true;
+      renderCartItems();
+      updateCartSummary();
+      saveCartDraft();
+    });
+  });
+
+  container.querySelectorAll(".item-update-sell-chk").forEach((el) => {
+    el.addEventListener("change", (e) => {
+      const idx = Number(e.target.dataset.idx);
+      const checked = e.target.checked;
+      const it = state.cartItems[idx];
+      it.updateSellPrice = checked;
+      it.userSelected = true;
+      if (checked && it.unitCost > 0) {
+        const m = it.marginPercentage || 80;
+        it.sellPrice = Number((it.unitCost * (1 + m / 100)).toFixed(2));
+      }
+      renderCartItems();
+      saveCartDraft();
     });
   });
 
   container.querySelectorAll(".item-prod-sel").forEach((el) => {
     el.addEventListener("change", (e) => {
       const idx = Number(e.target.dataset.idx);
-      state.cartItems[idx].productId = e.target.value;
+      const pid = e.target.value;
+      const it = state.cartItems[idx];
+      it.productId = pid;
+      it.userSelected = true;
+      const catProd = state.catalogOptions.find((p) => p._id === pid);
+      if (catProd) {
+        it.matchedProduct = catProd;
+        const sell = Number(catProd.sellPrice) || 0;
+        if (sell > 0) {
+          it.sellPrice = sell;
+          if (it.unitCost > 0) {
+            it.marginPercentage = Math.max(
+              0,
+              Math.round(((sell / it.unitCost) - 1) * 100)
+            );
+          }
+        }
+      }
       renderCartItems();
+      saveCartDraft();
     });
   });
 
@@ -500,9 +711,12 @@ function renderCartItems() {
     el.addEventListener("input", (e) => {
       const idx = Number(e.target.dataset.idx);
       state.cartItems[idx].category = e.target.value;
+      state.cartItems[idx].userSelected = true;
+      saveCartDraft();
     });
     el.addEventListener("change", () => {
       renderCartItems();
+      saveCartDraft();
     });
   });
 
@@ -511,17 +725,63 @@ function renderCartItems() {
       const idx = Number(e.target.dataset.idx);
       const m = Math.max(0, parseFloat(e.target.value) || 0);
       state.cartItems[idx].marginPercentage = m;
+      state.cartItems[idx].userSelected = true;
+      if (state.cartItems[idx].action === "restock") {
+        state.cartItems[idx].updateSellPrice = true;
+      }
       const cost = state.cartItems[idx].unitCost || 0;
       state.cartItems[idx].sellPrice = Number((cost * (1 + m / 100)).toFixed(2));
       const sellEl = container.querySelector(`.item-sell-inp[data-idx="${idx}"]`);
       if (sellEl) sellEl.value = state.cartItems[idx].sellPrice;
+      saveCartDraft();
     });
   });
 
   container.querySelectorAll(".item-sell-inp").forEach((el) => {
     el.addEventListener("input", (e) => {
       const idx = Number(e.target.dataset.idx);
-      state.cartItems[idx].sellPrice = Math.max(0, parseFloat(e.target.value) || 0);
+      const sell = Math.max(0, parseFloat(e.target.value) || 0);
+      state.cartItems[idx].sellPrice = sell;
+      state.cartItems[idx].userSelected = true;
+      if (state.cartItems[idx].action === "restock") {
+        state.cartItems[idx].updateSellPrice = true;
+      }
+      const cost = state.cartItems[idx].unitCost || 0;
+      if (cost > 0 && sell >= cost) {
+        const computedMargin = Math.round(((sell / cost) - 1) * 100);
+        state.cartItems[idx].marginPercentage = computedMargin;
+        const marginEl = container.querySelector(`.item-margin-inp[data-idx="${idx}"]`);
+        if (marginEl) marginEl.value = computedMargin;
+      }
+      saveCartDraft();
+    });
+  });
+
+  container.querySelectorAll(".item-img-inp").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      const idx = Number(e.target.dataset.idx);
+      state.cartItems[idx].incoming.imageUrl = e.target.value.trim();
+      state.cartItems[idx].userEditedImage = true;
+      saveCartDraft();
+    });
+  });
+
+  container.querySelectorAll(".item-img-file").forEach((el) => {
+    el.addEventListener("change", async (e) => {
+      const idx = Number(e.target.dataset.idx);
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        showToast("Subiendo foto a Cloudinary...");
+        const url = await uploadImageFileToSystem(file);
+        state.cartItems[idx].incoming.imageUrl = url;
+        state.cartItems[idx].userEditedImage = true;
+        renderCartItems();
+        saveCartDraft();
+        showToast("Foto subida y guardada en el producto.");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
     });
   });
 }
@@ -531,6 +791,25 @@ $("cart-category-filter").addEventListener("change", (e) => {
   renderCartItems();
 });
 $("cart-group-by-cat").addEventListener("change", renderCartItems);
+
+function getCartItemIdentityKey(item) {
+  const url = String(item?.incoming?.productUrl || "")
+    .split("?")[0]
+    .split("#")[0]
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  if (url) return `url:${url}`;
+  const sku = String(item?.incoming?.sku || "").trim().toLowerCase();
+  const varId = String(item?.incoming?.variantId || "").trim().toLowerCase();
+  if (sku) return `sku:${sku}::${varId}`;
+  return `name:${String(item?.incoming?.name || "").trim().toLowerCase()}`;
+}
+
+$("clear-cart-btn").addEventListener("click", async () => {
+  if (!state.cartItems.length) return;
+  await clearCartDraft();
+  showToast("Lista limpiada.");
+});
 
 $("read-cart-btn").addEventListener("click", async () => {
   if (!state.token) {
@@ -573,26 +852,102 @@ $("read-cart-btn").addEventListener("click", async () => {
     state.catalogOptions = matchRes.catalogOptions || [];
     syncCategoryDatalist();
 
-    state.cartItems = (matchRes.items || []).map((row) => {
+    const buildNewCartRow = (row) => {
       const unitCost = Number(row.incoming.unitCost) || 0;
-      const defaultMargin = 80;
+      const isMatched = row.status === "matched";
+      const existingSell = Number(row.matchedProduct?.sellPrice) || 0;
+      const defaultMargin =
+        isMatched && unitCost > 0 && existingSell > 0
+          ? Math.max(0, Math.round(((existingSell / unitCost) - 1) * 100))
+          : 80;
+      const sellPrice =
+        isMatched && existingSell > 0
+          ? existingSell
+          : Number((unitCost * (1 + defaultMargin / 100)).toFixed(2));
+
       return {
         ...row,
-        action: row.status === "matched" ? "restock" : "create",
+        action: isMatched ? "restock" : "create",
         productId: row.matchedProduct?._id || "",
         quantity: row.incoming.quantity || 1,
         unitCost,
         category: state.categories[0] || "General",
         marginPercentage: defaultMargin,
-        sellPrice: Number((unitCost * (1 + defaultMargin / 100)).toFixed(2)),
+        sellPrice,
+        updateSellPrice: false,
+        userSelected: false,
+        userEditedQty: false,
+        userEditedCost: false,
+        userEditedImage: false,
       };
+    };
+
+    // Fusión no destructiva: nunca borra ni pisa los ítems ya leídos o editados
+    const existingByKey = new Map();
+    state.cartItems.forEach((it, idx) => {
+      existingByKey.set(getCartItemIdentityKey(it), idx);
     });
 
-    $("sync-supplier").value = result.domain;
+    let addedCount = 0;
+    let refreshedCount = 0;
+    const mergedList = [...state.cartItems];
+
+    for (const incomingRow of matchRes.items || []) {
+      const fresh = buildNewCartRow(incomingRow);
+      const key = getCartItemIdentityKey(fresh);
+      const existingIdx = existingByKey.get(key);
+
+      if (existingIdx === undefined) {
+        existingByKey.set(key, mergedList.length);
+        mergedList.push(fresh);
+        addedCount += 1;
+      } else {
+        const prev = mergedList[existingIdx];
+        // Conservamos elecciones del usuario (action, productId, categoría, precios, imagen)
+        const preservedQty = prev.userEditedQty
+          ? prev.quantity
+          : fresh.quantity || prev.quantity;
+        const preservedCost = prev.userEditedCost
+          ? prev.unitCost
+          : fresh.unitCost > 0
+          ? fresh.unitCost
+          : prev.unitCost;
+        const preservedImage = prev.userEditedImage
+          ? prev.incoming.imageUrl
+          : prev.incoming.imageUrl || fresh.incoming.imageUrl;
+
+        mergedList[existingIdx] = {
+          ...prev,
+          incoming: {
+            ...prev.incoming,
+            ...fresh.incoming,
+            imageUrl: preservedImage,
+          },
+          quantity: preservedQty,
+          unitCost: preservedCost,
+          matchedProduct: prev.userSelected
+            ? prev.matchedProduct
+            : prev.matchedProduct || fresh.matchedProduct,
+        };
+        refreshedCount += 1;
+      }
+    }
+
+    state.cartItems = mergedList;
+    if (!$("sync-supplier").value.trim()) {
+      $("sync-supplier").value = result.domain;
+    }
     $("cart-results").classList.remove("hidden");
     renderCartItems();
     updateCartSummary();
-    showToast(`Leídos ${state.cartItems.length} ítem(s) (${result.platform}).`);
+    updateCartControlsState();
+    await saveCartDraft();
+
+    showToast(
+      refreshedCount > 0
+        ? `Actualizado: +${addedCount} nuevo(s), ${refreshedCount} conservados sin sobrescribir cambios.`
+        : `Leídos ${addedCount} ítem(s) (${result.platform}).`
+    );
   } catch (err) {
     showToast(err.message || "No se pudo leer el carrito.", "error");
   } finally {
@@ -658,14 +1013,29 @@ function renderPendingPurchases() {
       p.totalCost || "0"
     )}</div>
         </div>
-        <button type="button" class="btn-success pending-ok-btn" data-id="${escapeHtml(
-          p._id
-        )}" style="padding:5px 9px;font-size:11px;flex-shrink:0">
-          Dar OK
-        </button>
+        <div style="display:flex;gap:4px;flex-shrink:0">
+          <button type="button" class="btn-secondary pending-edit-btn" data-id="${escapeHtml(
+            p._id
+          )}" style="padding:5px 8px;font-size:11px">
+            Editar
+          </button>
+          <button type="button" class="btn-success pending-ok-btn" data-id="${escapeHtml(
+            p._id
+          )}" style="padding:5px 9px;font-size:11px">
+            Dar OK
+          </button>
+        </div>
       </div>
     `;
     list.appendChild(row);
+  });
+
+  list.querySelectorAll(".pending-edit-btn").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      const id = e.target.dataset.id;
+      const found = state.pendingPurchases.find((p) => p._id === id);
+      if (found) await openPendingEditor(found);
+    });
   });
 
   list.querySelectorAll(".pending-ok-btn").forEach((btn) => {
@@ -684,6 +1054,9 @@ function renderPendingPurchases() {
         showToast(
           `¡Llegada confirmada! ${res.summary.restockedCount} repuestos y ${res.summary.createdCount} nuevos en stock.`
         );
+        if (state.editingPending?._id === id) {
+          closePendingEditor();
+        }
         state.restockSuggestions = [];
         await fetchPendingPurchases();
       } catch (err) {
@@ -694,6 +1067,347 @@ function renderPendingPurchases() {
     });
   });
 }
+
+function closePendingEditor() {
+  state.editingPending = null;
+  $("pending-editor-card").classList.add("hidden");
+  $("pending-editor-items").innerHTML = "";
+}
+
+async function openPendingEditor(purchase) {
+  if (!state.catalogOptions.length && state.token) {
+    try {
+      const m = await apiFetch("/api/supplier-sync/match", {
+        method: "POST",
+        body: JSON.stringify({
+          storeId: state.storeId,
+          supplierDomain: purchase.supplier || "",
+          items: [{ name: purchase.items?.[0]?.productName || "producto" }],
+        }),
+      });
+      state.categories = m.categories || state.categories;
+      state.catalogOptions = m.catalogOptions || state.catalogOptions;
+      syncCategoryDatalist();
+    } catch {
+      // continuar con opciones locales si falla
+    }
+  }
+
+  state.editingPending = {
+    _id: purchase._id,
+    supplier: purchase.supplier || "",
+    purchaseDate: purchase.purchaseDate
+      ? String(purchase.purchaseDate).slice(0, 10)
+      : todayISO(),
+    shippingCost: purchase.shippingCost || "0",
+    commissionCost: purchase.commissionCost || "0",
+    items: (purchase.items || []).map((it, idx) => ({
+      index: idx,
+      action: it.pendingAction || (it.productId ? "restock" : "create"),
+      productId: it.productId || "",
+      name: it.productName || "",
+      quantity: Number(it.quantity) || 1,
+      unitCost: parseFloat(it.unitCost) || 0,
+      sellPrice: parseFloat(it.sellPrice) || 0,
+      marginPercentage: it.marginPercentage ?? 80,
+      category: it.category || "General",
+      brand: it.brand || "",
+      imageUrl: it.imageUrl || "",
+    })),
+  };
+
+  $("edit-pending-supplier").value = state.editingPending.supplier;
+  $("edit-pending-date").value = state.editingPending.purchaseDate;
+  $("edit-pending-shipping").value = state.editingPending.shippingCost;
+  $("edit-pending-commission").value = state.editingPending.commissionCost;
+
+  renderPendingEditorItems();
+  $("pending-editor-card").classList.remove("hidden");
+  $("pending-editor-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function renderPendingEditorItems() {
+  const container = $("pending-editor-items");
+  if (!container || !state.editingPending) return;
+  container.innerHTML = "";
+  syncCategoryDatalist();
+
+  state.editingPending.items.forEach((it, idx) => {
+    const card = document.createElement("div");
+    card.className = `item-card ${
+      it.action === "create"
+        ? "is-new"
+        : it.action === "restock"
+        ? "is-matched"
+        : ""
+    }`;
+
+    const imgPreview = it.imageUrl
+      ? `<img src="${escapeHtml(it.imageUrl)}" class="item-img" />`
+      : `<div class="item-img"></div>`;
+
+    card.innerHTML = `
+      <div class="item-top">
+        ${imgPreview}
+        <div style="flex:1;min-width:0">
+          <div class="field" style="margin-bottom:4px">
+            <label>Nombre</label>
+            <input type="text" data-idx="${idx}" class="ep-name" value="${escapeHtml(
+      it.name
+    )}" />
+          </div>
+          <div class="field-row">
+            <div class="field" style="margin-bottom:0">
+              <label>Acción</label>
+              <select data-idx="${idx}" class="ep-action">
+                <option value="restock" ${it.action === "restock" ? "selected" : ""}>Reponer</option>
+                <option value="create" ${it.action === "create" ? "selected" : ""}>Crear nuevo</option>
+                <option value="skip" ${it.action === "skip" ? "selected" : ""}>Quitar</option>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom:0">
+              <label>Cant. / Costo ($)</label>
+              <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:4px">
+                <input type="number" min="1" data-idx="${idx}" class="ep-qty" value="${it.quantity}" />
+                <input type="number" min="0" step="0.01" data-idx="${idx}" class="ep-cost" value="${it.unitCost}" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (it.action === "restock") {
+      const wrap = document.createElement("div");
+      wrap.className = "field-row";
+      const opts = state.catalogOptions
+        .map(
+          (p) =>
+            `<option value="${p._id}" ${
+              it.productId === p._id ? "selected" : ""
+            }>${escapeHtml(p.name)} (${escapeHtml(p.code || "")})</option>`
+        )
+        .join("");
+      wrap.innerHTML = `
+        <div class="field" style="margin-bottom:0">
+          <label>Producto catálogo</label>
+          <select data-idx="${idx}" class="ep-prod">
+            <option value="">-- Elegir --</option>
+            ${opts}
+          </select>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label>Nuevo P. Venta ($ opcional)</label>
+          <input type="number" min="0" step="0.01" data-idx="${idx}" class="ep-sell" value="${it.sellPrice}" />
+        </div>
+      `;
+      card.appendChild(wrap);
+    } else if (it.action === "create") {
+      const wrap = document.createElement("div");
+      wrap.style.display = "flex";
+      wrap.style.flexDirection = "column";
+      wrap.style.gap = "6px";
+      wrap.innerHTML = `
+        <div class="field-row">
+          <div class="field" style="margin-bottom:0">
+            <label>Categoría</label>
+            <input type="text" list="ext-categories-datalist" data-idx="${idx}" class="ep-cat" value="${escapeHtml(
+        it.category || "General"
+      )}" />
+          </div>
+          <div class="field" style="margin-bottom:0">
+            <label>Precio Venta ($)</label>
+            <input type="number" min="0" step="0.01" data-idx="${idx}" class="ep-sell" value="${it.sellPrice}" />
+          </div>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label>Imagen (URL o subir archivo)</label>
+          <div class="img-upload-row">
+            <input type="text" data-idx="${idx}" class="ep-img" value="${escapeHtml(
+        it.imageUrl || ""
+      )}" placeholder="https://..." />
+            <label class="btn-upload-inline">
+              Subir foto
+              <input type="file" accept="image/*" data-idx="${idx}" class="ep-img-file hidden" />
+            </label>
+          </div>
+        </div>
+      `;
+      card.appendChild(wrap);
+    }
+
+    container.appendChild(card);
+  });
+
+  container.querySelectorAll(".ep-name").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      state.editingPending.items[Number(e.target.dataset.idx)].name = e.target.value;
+    });
+  });
+  container.querySelectorAll(".ep-action").forEach((el) => {
+    el.addEventListener("change", (e) => {
+      state.editingPending.items[Number(e.target.dataset.idx)].action = e.target.value;
+      renderPendingEditorItems();
+    });
+  });
+  container.querySelectorAll(".ep-qty").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      state.editingPending.items[Number(e.target.dataset.idx)].quantity = Math.max(
+        1,
+        parseInt(e.target.value, 10) || 1
+      );
+    });
+  });
+  container.querySelectorAll(".ep-cost").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      state.editingPending.items[Number(e.target.dataset.idx)].unitCost = Math.max(
+        0,
+        parseFloat(e.target.value) || 0
+      );
+    });
+  });
+  container.querySelectorAll(".ep-prod").forEach((el) => {
+    el.addEventListener("change", (e) => {
+      const idx = Number(e.target.dataset.idx);
+      const pid = e.target.value;
+      state.editingPending.items[idx].productId = pid;
+      const found = state.catalogOptions.find((p) => p._id === pid);
+      if (found) {
+        state.editingPending.items[idx].name = found.name;
+        if (!state.editingPending.items[idx].sellPrice) {
+          state.editingPending.items[idx].sellPrice = Number(found.sellPrice) || 0;
+        }
+        renderPendingEditorItems();
+      }
+    });
+  });
+  container.querySelectorAll(".ep-cat").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      state.editingPending.items[Number(e.target.dataset.idx)].category = e.target.value;
+    });
+  });
+  container.querySelectorAll(".ep-sell").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      state.editingPending.items[Number(e.target.dataset.idx)].sellPrice = Math.max(
+        0,
+        parseFloat(e.target.value) || 0
+      );
+    });
+  });
+  container.querySelectorAll(".ep-img").forEach((el) => {
+    el.addEventListener("input", (e) => {
+      state.editingPending.items[Number(e.target.dataset.idx)].imageUrl = e.target.value.trim();
+    });
+  });
+  container.querySelectorAll(".ep-img-file").forEach((el) => {
+    el.addEventListener("change", async (e) => {
+      const idx = Number(e.target.dataset.idx);
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        showToast("Subiendo foto a Cloudinary...");
+        const url = await uploadImageFileToSystem(file);
+        state.editingPending.items[idx].imageUrl = url;
+        renderPendingEditorItems();
+        showToast("Foto subida. Recordá guardar los cambios.");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
+}
+
+function buildPendingEditPayload() {
+  return {
+    purchaseId: state.editingPending._id,
+    storeId: state.storeId,
+    supplier: $("edit-pending-supplier").value.trim(),
+    purchaseDate: $("edit-pending-date").value || todayISO(),
+    shippingCost: parseFloat($("edit-pending-shipping").value) || 0,
+    commissionCost: parseFloat($("edit-pending-commission").value) || 0,
+    items: state.editingPending.items.map((it) => ({
+      index: it.index,
+      action: it.action,
+      productId: it.productId || undefined,
+      name: it.name.trim(),
+      quantity: it.quantity,
+      unitCost: it.unitCost,
+      sellPrice: it.sellPrice > 0 ? it.sellPrice : undefined,
+      marginPercentage: it.marginPercentage,
+      category: it.category.trim() || "General",
+      brand: it.brand || "",
+      imageUrl: it.imageUrl || "",
+      updateBuyPrice: true,
+    })),
+  };
+}
+
+$("close-pending-edit-btn").addEventListener("click", closePendingEditor);
+
+$("save-pending-edit-btn").addEventListener("click", async () => {
+  if (!state.editingPending) return;
+  try {
+    $("save-pending-edit-btn").disabled = true;
+    await apiFetch("/api/supplier-sync/receive", {
+      method: "PATCH",
+      body: JSON.stringify(buildPendingEditPayload()),
+    });
+    showToast("Pedido pendiente actualizado (sin modificar stock todavía).");
+    closePendingEditor();
+    await fetchPendingPurchases();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    $("save-pending-edit-btn").disabled = false;
+  }
+});
+
+$("ok-pending-edit-btn").addEventListener("click", async () => {
+  if (!state.editingPending) return;
+  try {
+    $("ok-pending-edit-btn").disabled = true;
+    const res = await apiFetch("/api/supplier-sync/receive", {
+      method: "POST",
+      body: JSON.stringify(buildPendingEditPayload()),
+    });
+    showToast(
+      `¡Llegada confirmada! ${res.summary.restockedCount} repuestos y ${res.summary.createdCount} nuevos en stock.`
+    );
+    closePendingEditor();
+    state.restockSuggestions = [];
+    await fetchPendingPurchases();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    $("ok-pending-edit-btn").disabled = false;
+  }
+});
+
+$("delete-pending-edit-btn").addEventListener("click", async () => {
+  if (!state.editingPending) return;
+  const confirmed = window.confirm(
+    "¿Eliminar este pedido pendiente? No afectará al stock."
+  );
+  if (!confirmed) return;
+
+  try {
+    $("delete-pending-edit-btn").disabled = true;
+    const qs = new URLSearchParams({
+      purchaseId: state.editingPending._id,
+      ...(state.storeId ? { storeId: state.storeId } : {}),
+    });
+    await apiFetch(`/api/supplier-sync/receive?${qs.toString()}`, {
+      method: "DELETE",
+    });
+    showToast("Pedido pendiente eliminado.");
+    closePendingEditor();
+    await fetchPendingPurchases();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    $("delete-pending-edit-btn").disabled = false;
+  }
+});
 
 $("refresh-pending-btn").addEventListener("click", fetchPendingPurchases);
 
@@ -718,7 +1432,9 @@ $("commit-cart-btn").addEventListener("click", async () => {
         name: it.incoming.name,
         quantity: it.quantity,
         unitCost: it.unitCost,
-        sellPrice: it.sellPrice,
+        sellPrice:
+          it.action === "restock" && !it.updateSellPrice ? undefined : it.sellPrice,
+        updateBuyPrice: it.unitCost > 0,
         marginPercentage: it.marginPercentage,
         category: it.category,
         brand: it.incoming.brand,
@@ -748,7 +1464,7 @@ $("commit-cart-btn").addEventListener("click", async () => {
     $("cart-results").classList.add("hidden");
     $("commit-immediate-chk").checked = false;
     $("commit-cart-btn").textContent = "Confirmar como Pendiente de Llegada";
-    state.cartItems = [];
+    await clearCartDraft();
     state.restockSuggestions = []; // invalidar cache de reposición
     await fetchPendingPurchases();
   } catch (err) {
@@ -819,7 +1535,7 @@ function buildRestockItemCard(s, idx) {
           <span style="font-size:11px;color:#64748b">Stock: ${s.currentStock} · ${s.dailyVelocity}/día</span>
         </div>
         <div style="font-size:11px;margin-top:3px;color:${linked ? "#059669" : "#b45309"}">
-          ${linked ? `Vinculado (${escapeHtml(s.supplierDomain || s.supplierSku)})` : "Sin link/SKU de proveedor"}
+          ${linked ? `Vinculado (${escapeHtml(s.supplierDomain || s.supplierSku)})` : "Sin link/SKU de proveedor"} · Costo: $${Number(s.lastSupplierPrice || s.buyPrice || 0)}
         </div>
       </div>
       <input type="number" min="1" data-idx="${idx}" class="restock-qty" value="${s.orderQty}" style="width:58px;height:30px;text-align:center" />
@@ -1079,6 +1795,7 @@ $("capture-product-btn").addEventListener("click", async () => {
     $("cap-cost").value = result.item.unitCost || 0;
     $("cap-qty").value = 1;
     $("cap-category").value = state.categories[0] || "General";
+    $("cap-image-url").value = result.item.imageUrl || "";
 
     const exSel = $("cap-existing-id");
     exSel.innerHTML = state.catalogOptions
@@ -1105,6 +1822,27 @@ $("cap-action").addEventListener("change", (e) => {
   const act = e.target.value;
   $("cap-existing-wrap").classList.toggle("hidden", act !== "restock");
   $("cap-new-fields").classList.toggle("hidden", act === "restock");
+});
+
+$("cap-image-file").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file || !state.capturedProduct) return;
+  try {
+    showToast("Subiendo foto a Cloudinary...");
+    const url = await uploadImageFileToSystem(file);
+    $("cap-image-url").value = url;
+    state.capturedProduct.imageUrl = url;
+    $("captured-preview").innerHTML = `
+      <img src="${escapeHtml(url)}" class="item-img" />
+      <div style="font-size:11px;color:#475569;min-width:0;overflow:hidden;text-overflow:ellipsis">
+        <strong>${escapeHtml(state.capturedProduct.domain)}</strong><br/>
+        Foto subida a Cloudinary
+      </div>
+    `;
+    showToast("Foto subida.");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
 });
 
 $("save-captured-btn").addEventListener("click", async () => {
@@ -1137,7 +1875,7 @@ $("save-captured-btn").addEventListener("click", async () => {
             category: $("cap-category").value.trim() || "General",
             brand: state.capturedProduct.brand || "",
             description: state.capturedProduct.description || "",
-            imageUrl: state.capturedProduct.imageUrl || "",
+            imageUrl: $("cap-image-url").value.trim() || state.capturedProduct.imageUrl || "",
             sku: state.capturedProduct.sku || "",
             variantId: state.capturedProduct.variantId || "",
             productUrl: state.capturedProduct.productUrl || "",

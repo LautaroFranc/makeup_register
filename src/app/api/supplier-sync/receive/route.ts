@@ -6,9 +6,15 @@ import { authMiddleware } from "../../middleware";
 import {
   parseMoney,
   resolveUserStore,
+  round2,
   toMoneyString,
 } from "@/lib/expensesHelpers";
-import { executeInventoryItem, extractDomain } from "@/lib/supplierSync";
+import {
+  executeInventoryItem,
+  extractDomain,
+  uploadRemoteImageToCloudinary,
+} from "@/lib/supplierSync";
+import Product from "@/models/Product";
 
 connectDB();
 
@@ -23,6 +29,7 @@ interface ReceiveItemOverride {
   marginPercentage?: number;
   category?: string;
   brand?: string;
+  imageUrl?: string;
   updateBuyPrice?: boolean;
 }
 
@@ -193,7 +200,7 @@ export async function POST(req: NextRequest) {
           category: ov?.category || saved.category || "General",
           brand: ov?.brand ?? saved.brand ?? "",
           description: saved.description || "",
-          imageUrl: saved.imageUrl || "",
+          imageUrl: ov?.imageUrl !== undefined ? ov.imageUrl : saved.imageUrl || "",
           published: saved.published ?? true,
           sku: saved.supplierSku || saved.productCode || "",
           variantId: saved.supplierVariantId || "",
@@ -271,6 +278,297 @@ export async function POST(req: NextRequest) {
         success: false,
         error: error.message || "Error al confirmar la llegada del pedido",
       },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * PATCH /api/supplier-sync/receive
+ * Updates a pending purchase WITHOUT changing its status or touching catalog stock.
+ * Uploads any new image URL / base64 for new products to Cloudinary immediately.
+ */
+export async function PATCH(req: NextRequest) {
+  try {
+    const authCheck = await authMiddleware(req);
+    if (authCheck.status !== 200) return authCheck;
+    const { _id } = (await authCheck.json()).user;
+
+    const body = await req.json();
+    const { purchaseId, storeId } = body;
+
+    if (!purchaseId || !mongoose.isValidObjectId(purchaseId)) {
+      return NextResponse.json(
+        { success: false, error: "ID de compra inválido" },
+        { status: 400 }
+      );
+    }
+
+    const store = await resolveUserStore(_id, storeId);
+    if (!store) {
+      return NextResponse.json(
+        { success: false, error: "Tienda no encontrada" },
+        { status: 404 }
+      );
+    }
+
+    const purchase = await MerchandisePurchase.findOne({
+      _id: purchaseId,
+      user: _id,
+      store: store._id,
+    });
+
+    if (!purchase) {
+      return NextResponse.json(
+        { success: false, error: "Compra no encontrada" },
+        { status: 404 }
+      );
+    }
+
+    if (purchase.status !== "pendiente") {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Solo podés editar pedidos que estén en estado pendiente.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const overrides: ReceiveItemOverride[] = Array.isArray(body?.items)
+      ? body.items
+      : [];
+
+    const nextItems: IMerchandiseItem[] = [];
+    let merchandiseSubtotal = 0;
+
+    if (overrides.length > 0) {
+      const overrideByIndex = new Map<number, ReceiveItemOverride>();
+      overrides.forEach((ov, i) => {
+        overrideByIndex.set(typeof ov.index === "number" ? ov.index : i, ov);
+      });
+
+      for (let idx = 0; idx < purchase.items.length; idx++) {
+        const saved = purchase.items[idx];
+        const ov = overrideByIndex.get(idx);
+
+        if (ov?.action === "skip") {
+          continue;
+        }
+
+        const resolvedAction: "restock" | "create" =
+          ov?.action === "create" || ov?.action === "restock"
+            ? ov.action
+            : saved.pendingAction || (saved.productId ? "restock" : "create");
+
+        const qty = Math.max(
+          1,
+          Math.floor(Number(ov?.quantity ?? saved.quantity) || 1)
+        );
+        const unitCost =
+          ov?.unitCost !== undefined
+            ? parseMoney(ov.unitCost)
+            : parseMoney(saved.unitCost);
+        const lineSubtotal = qty * unitCost;
+        merchandiseSubtotal += lineSubtotal;
+
+        if (resolvedAction === "restock") {
+          const targetProductId = ov?.productId || saved.productId;
+          let resolvedName = (ov?.name || saved.productName || "").trim();
+          let resolvedCode = saved.productCode || "";
+
+          if (targetProductId && mongoose.isValidObjectId(targetProductId)) {
+            const prod = await Product.findOne({
+              _id: targetProductId,
+              user: _id,
+              store: String(store._id),
+            }).select("_id name code");
+            if (prod) {
+              resolvedName = prod.name;
+              resolvedCode = prod.code || "";
+            }
+          }
+
+          nextItems.push({
+            productId: targetProductId,
+            productName: resolvedName || "Producto",
+            productCode: resolvedCode,
+            quantity: qty,
+            unitCost: toMoneyString(unitCost),
+            subtotal: toMoneyString(lineSubtotal),
+            pendingAction: "restock",
+            sellPrice:
+              ov?.sellPrice !== undefined && parseMoney(ov.sellPrice) > 0
+                ? toMoneyString(ov.sellPrice)
+                : saved.sellPrice,
+            supplierSku: saved.supplierSku,
+            supplierVariantId: saved.supplierVariantId,
+            supplierProductUrl: saved.supplierProductUrl,
+            supplierDomain: saved.supplierDomain,
+            updateBuyPrice: ov?.updateBuyPrice ?? saved.updateBuyPrice ?? true,
+          });
+        } else {
+          const marginPct = Number.isFinite(
+            Number(ov?.marginPercentage ?? saved.marginPercentage)
+          )
+            ? Math.max(0, Number(ov?.marginPercentage ?? saved.marginPercentage))
+            : 80;
+          const rawSell =
+            ov?.sellPrice !== undefined
+              ? parseMoney(ov.sellPrice)
+              : saved.sellPrice
+              ? parseMoney(saved.sellPrice)
+              : round2(unitCost * (1 + marginPct / 100));
+
+          const rawImg =
+            ov?.imageUrl !== undefined ? ov.imageUrl : saved.imageUrl || "";
+          const uploadedImg = rawImg
+            ? await uploadRemoteImageToCloudinary(rawImg)
+            : "";
+
+          nextItems.push({
+            productName: (ov?.name || saved.productName || "Producto nuevo").trim(),
+            productCode: saved.productCode || "",
+            quantity: qty,
+            unitCost: toMoneyString(unitCost),
+            subtotal: toMoneyString(lineSubtotal),
+            pendingAction: "create",
+            sellPrice: toMoneyString(rawSell),
+            marginPercentage: marginPct,
+            category: (ov?.category || saved.category || "General").trim() || "General",
+            brand: (ov?.brand ?? saved.brand ?? "").trim(),
+            description: saved.description || "",
+            imageUrl: uploadedImg || rawImg || "",
+            supplierSku: saved.supplierSku,
+            supplierVariantId: saved.supplierVariantId,
+            supplierProductUrl: saved.supplierProductUrl,
+            supplierDomain: saved.supplierDomain,
+            published: saved.published ?? true,
+          });
+        }
+      }
+    } else {
+      for (const saved of purchase.items) {
+        nextItems.push(saved);
+        merchandiseSubtotal += parseMoney(saved.subtotal);
+      }
+    }
+
+    if (nextItems.length === 0) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "El pedido debe conservar al menos un producto.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const shippingCostNum =
+      body?.shippingCost !== undefined
+        ? parseMoney(body.shippingCost)
+        : parseMoney(purchase.shippingCost);
+    const commissionCostNum =
+      body?.commissionCost !== undefined
+        ? parseMoney(body.commissionCost)
+        : parseMoney(purchase.commissionCost);
+    const otherCostsNum =
+      body?.otherCosts !== undefined
+        ? parseMoney(body.otherCosts)
+        : parseMoney(purchase.otherCosts);
+    const totalCostNum =
+      merchandiseSubtotal + shippingCostNum + commissionCostNum + otherCostsNum;
+
+    if (body?.supplier !== undefined) {
+      purchase.supplier = String(body.supplier).trim();
+    }
+    if (body?.notes !== undefined) {
+      purchase.notes = String(body.notes).trim();
+    }
+    if (body?.purchaseDate) {
+      const parsedDate = new Date(body.purchaseDate);
+      if (!Number.isNaN(parsedDate.getTime())) {
+        purchase.purchaseDate = parsedDate;
+      }
+    }
+
+    purchase.items = nextItems;
+    purchase.merchandiseSubtotal = toMoneyString(merchandiseSubtotal);
+    purchase.shippingCost = toMoneyString(shippingCostNum);
+    purchase.commissionCost = toMoneyString(commissionCostNum);
+    purchase.otherCosts = toMoneyString(otherCostsNum);
+    purchase.totalCost = toMoneyString(totalCostNum);
+
+    await purchase.save();
+
+    return NextResponse.json({
+      success: true,
+      message: "Pedido pendiente actualizado (sin modificar stock todavía).",
+      purchase,
+    });
+  } catch (error: any) {
+    console.error("Error updating pending purchase:", error);
+    return NextResponse.json(
+      {
+        success: false,
+        error: error.message || "Error al actualizar el pedido pendiente",
+      },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * DELETE /api/supplier-sync/receive?purchaseId=...
+ * Cancels/deletes a pending purchase (stock was never touched).
+ */
+export async function DELETE(req: NextRequest) {
+  try {
+    const authCheck = await authMiddleware(req);
+    if (authCheck.status !== 200) return authCheck;
+    const { _id } = (await authCheck.json()).user;
+
+    const { searchParams } = new URL(req.url);
+    const purchaseId = searchParams.get("purchaseId");
+    const storeId = searchParams.get("storeId");
+
+    if (!purchaseId || !mongoose.isValidObjectId(purchaseId)) {
+      return NextResponse.json(
+        { success: false, error: "ID de compra inválido" },
+        { status: 400 }
+      );
+    }
+
+    const store = await resolveUserStore(_id, storeId);
+    if (!store) {
+      return NextResponse.json(
+        { success: false, error: "Tienda no encontrada" },
+        { status: 404 }
+      );
+    }
+
+    const deleted = await MerchandisePurchase.findOneAndDelete({
+      _id: purchaseId,
+      user: _id,
+      store: store._id,
+      status: "pendiente",
+    });
+
+    if (!deleted) {
+      return NextResponse.json(
+        { success: false, error: "Pedido pendiente no encontrado" },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: "Pedido pendiente eliminado.",
+    });
+  } catch (error: any) {
+    console.error("Error deleting pending purchase:", error);
+    return NextResponse.json(
+      { success: false, error: error.message || "Error al eliminar pendiente" },
       { status: 500 }
     );
   }

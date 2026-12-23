@@ -21,7 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Trash2, Loader2, PackagePlus, Link2, Sparkles } from "lucide-react";
+import { Plus, Trash2, Loader2, PackagePlus, Link2, Sparkles, ImagePlus } from "lucide-react";
 import { formatToARS } from "@/lib/utils";
 import { CatalogProductOption, MerchandisePurchaseRecord } from "./types";
 
@@ -96,6 +96,7 @@ export function PurchaseFormDialog({
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
   const [importingIdx, setImportingIdx] = useState<number | null>(null);
+  const [uploadingImageIdx, setUploadingImageIdx] = useState<number | null>(null);
 
   const [purchaseDate, setPurchaseDate] = useState(todayInputValue());
   const [supplier, setSupplier] = useState("");
@@ -228,6 +229,54 @@ export function PurchaseFormDialog({
         return next;
       })
     );
+  };
+
+  const handleUploadNewProductImage = async (idx: number, file?: File | null) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast({
+        title: "Imagen muy pesada",
+        description: "El máximo permitido es 5 MB.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const token = localStorage.getItem("token");
+    if (!token) return;
+
+    try {
+      setUploadingImageIdx(idx);
+      const fd = new FormData();
+      fd.append("image", file);
+      const res = await fetch("/api/supplier-sync/upload-image", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.url) {
+        toast({
+          title: "Error al subir imagen",
+          description: data.error || "Intentá de nuevo.",
+          variant: "destructive",
+        });
+        return;
+      }
+      updateItemField(idx, "imageUrl", data.url);
+      toast({
+        title: "Imagen subida",
+        description: "Quedará guardada aunque el pedido quede pendiente.",
+      });
+    } catch {
+      toast({
+        title: "Error de conexión",
+        description: "No se pudo subir la imagen.",
+        variant: "destructive",
+      });
+    } finally {
+      setUploadingImageIdx(null);
+    }
   };
 
   const handleImportFromUrl = async (idx: number) => {
@@ -761,6 +810,44 @@ export function PurchaseFormDialog({
                                   className="h-8 bg-white text-xs font-semibold"
                                 />
                               </div>
+                            </div>
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                              {item.imageUrl ? (
+                                <img
+                                  src={item.imageUrl}
+                                  alt={item.productName || "Preview"}
+                                  className="h-9 w-9 rounded object-cover border bg-white shrink-0"
+                                />
+                              ) : null}
+                              <Input
+                                placeholder="URL de imagen del producto (se sube a Cloudinary)..."
+                                value={item.imageUrl}
+                                onChange={(e) =>
+                                  updateItemField(idx, "imageUrl", e.target.value)
+                                }
+                                className="h-8 flex-1 bg-white text-xs"
+                              />
+                              <label className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md border bg-white px-2.5 text-xs font-medium text-gray-700 hover:bg-slate-50 shrink-0">
+                                {uploadingImageIdx === idx ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <ImagePlus className="h-3.5 w-3.5 text-indigo-600" />
+                                )}
+                                {uploadingImageIdx === idx
+                                  ? "Subiendo..."
+                                  : "Subir foto"}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) =>
+                                    handleUploadNewProductImage(
+                                      idx,
+                                      e.target.files?.[0]
+                                    )
+                                  }
+                                />
+                              </label>
                             </div>
                           </div>
                         )}

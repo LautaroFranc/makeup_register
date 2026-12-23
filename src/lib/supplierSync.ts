@@ -48,16 +48,20 @@ export async function generateNextProductCode(prefix = "P"): Promise<string> {
 }
 
 /**
- * Uploads an external image URL to Cloudinary so catalog thumbnails stay valid
- * even if the supplier later changes or blocks hotlinking.
+ * Uploads an external image URL or base64 data URI to Cloudinary so catalog thumbnails
+ * stay stored safely even while the purchase is still pending arrival.
  */
 export async function uploadRemoteImageToCloudinary(
-  imageUrl?: string
+  imageInput?: string
 ): Promise<string | null> {
-  const clean = (imageUrl || "").trim();
-  if (!clean || !/^https?:\/\//i.test(clean)) return null;
+  const clean = (imageInput || "").trim();
+  if (!clean) return null;
 
-  if (clean.includes("res.cloudinary.com")) {
+  const isHttp = /^https?:\/\//i.test(clean);
+  const isDataUri = /^data:image\/[a-z0-9.+-]+;base64,/i.test(clean);
+  if (!isHttp && !isDataUri) return null;
+
+  if (isHttp && clean.includes("res.cloudinary.com")) {
     return clean;
   }
 
@@ -74,10 +78,10 @@ export async function uploadRemoteImageToCloudinary(
       if (uploaded?.secure_url) return uploaded.secure_url;
     }
   } catch (err) {
-    console.warn("[supplierSync] Cloudinary remote upload failed, keeping URL:", err);
+    console.warn("[supplierSync] Cloudinary upload failed:", err);
   }
 
-  return clean;
+  return isHttp ? clean : null;
 }
 
 export interface RestockSuggestion {

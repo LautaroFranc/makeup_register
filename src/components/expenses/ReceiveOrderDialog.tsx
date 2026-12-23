@@ -14,9 +14,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
-import { CheckCircle2, Loader2, PackageCheck, Trash2 } from "lucide-react";
+import { CheckCircle2, ImagePlus, Loader2, PackageCheck, Save, Trash2 } from "lucide-react";
 import { formatDate, formatToARS } from "@/lib/utils";
-import { MerchandisePurchaseRecord } from "./types";
+import { CatalogProductOption, MerchandisePurchaseRecord } from "./types";
 
 interface ReceiveDraftItem {
   index: number;
@@ -26,6 +26,8 @@ interface ReceiveDraftItem {
   quantity: string;
   unitCost: string;
   sellPrice: string;
+  originalSellPrice: string;
+  prevBuyPrice: number;
   category: string;
   brand: string;
   imageUrl?: string;
@@ -36,6 +38,7 @@ interface ReceiveOrderDialogProps {
   onOpenChange: (open: boolean) => void;
   storeId: string;
   purchase: MerchandisePurchaseRecord | null;
+  catalogProducts?: CatalogProductOption[];
   onConfirmed: () => void;
 }
 
@@ -44,10 +47,13 @@ export function ReceiveOrderDialog({
   onOpenChange,
   storeId,
   purchase,
+  catalogProducts = [],
   onConfirmed,
 }: ReceiveOrderDialogProps) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
+  const [savingPending, setSavingPending] = useState(false);
+  const [uploadingIdx, setUploadingIdx] = useState<number | null>(null);
   const [items, setItems] = useState<ReceiveDraftItem[]>([]);
   const [shippingCost, setShippingCost] = useState("0");
   const [commissionCost, setCommissionCost] = useState("0");
@@ -57,27 +63,37 @@ export function ReceiveOrderDialog({
 
   useEffect(() => {
     if (!open || !purchase) return;
+    const byId = new Map(catalogProducts.map((p) => [p._id, p]));
     setItems(
-      purchase.items.map((it, idx) => ({
-        index: idx,
-        productId: it.productId,
-        action:
-          it.pendingAction || (it.productId ? "restock" : "create"),
-        name: it.productName,
-        quantity: String(it.quantity),
-        unitCost: String(it.unitCost || "0"),
-        sellPrice: String(it.sellPrice || "0"),
-        category: it.category || "General",
-        brand: it.brand || "",
-        imageUrl: it.imageUrl || "",
-      }))
+      purchase.items.map((it, idx) => {
+        const catProd = it.productId ? byId.get(it.productId) : undefined;
+        const catalogSell = catProd ? String(catProd.sellPrice || "0") : "0";
+        const initialSell =
+          it.sellPrice && parseFloat(it.sellPrice) > 0
+            ? String(it.sellPrice)
+            : catalogSell;
+        return {
+          index: idx,
+          productId: it.productId,
+          action: it.pendingAction || (it.productId ? "restock" : "create"),
+          name: it.productName,
+          quantity: String(it.quantity),
+          unitCost: String(it.unitCost || "0"),
+          sellPrice: initialSell,
+          originalSellPrice: catalogSell,
+          prevBuyPrice: catProd ? parseFloat(catProd.buyPrice) || 0 : 0,
+          category: it.category || "General",
+          brand: it.brand || "",
+          imageUrl: it.imageUrl || "",
+        };
+      })
     );
     setShippingCost(purchase.shippingCost || "0");
     setCommissionCost(purchase.commissionCost || "0");
     setOtherCosts(purchase.otherCosts || "0");
     setNotes(purchase.notes || "");
     setUpdateBuyPrice(true);
-  }, [open, purchase]);
+  }, [open, purchase, catalogProducts]);
 
   const totals = useMemo(() => {
     const active = items.filter((it) => it.action !== "skip");
@@ -110,6 +126,130 @@ export function ReceiveOrderDialog({
     );
   };
 
+  const handleImageFile = async (idx: number, file?: File | null) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast({
+        title: "Imagen muy pesada",
+        description: "El máximo permitido es 5 MB.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const token = localStorage.getItem("token");
+    if (!token) return;
+
+    try {
+      setUploadingIdx(idx);
+      const fd = new FormData();
+      fd.append("image", file);
+      const res = await fetch("/api/supplier-sync/upload-image", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.url) {
+        toast({
+          title: "Error al subir imagen",
+          description: data.error || "Intentá nuevamente.",
+          variant: "destructive",
+        });
+        return;
+      }
+      updateField(idx, "imageUrl", data.url);
+      toast({ title: "Imagen subida a Cloudinary" });
+    } catch {
+      toast({
+        title: "Error de conexión",
+        description: "No se pudo subir la imagen.",
+        variant: "destructive",
+      });
+    } finally {
+      setUploadingIdx(null);
+    }
+  };
+
+  const buildPayload = () => ({
+    purchaseId: purchase?._id,
+    storeId,
+    shippingCost: parseFloat(shippingCost) || 0,
+    commissionCost: parseFloat(commissionCost) || 0,
+    otherCosts: parseFloat(otherCosts) || 0,
+    notes,
+    updateBuyPrice,
+    items: items.map((it) => ({
+      index: it.index,
+      action: it.action,
+      productId: it.productId,
+      name: it.name.trim(),
+      quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
+      unitCost: Math.max(0, parseFloat(it.unitCost) || 0),
+      sellPrice:
+        it.action === "create" ||
+        (parseFloat(it.sellPrice) > 0 && it.sellPrice !== it.originalSellPrice)
+          ? Math.max(0, parseFloat(it.sellPrice) || 0)
+          : undefined,
+      category: it.category.trim() || "General",
+      brand: it.brand.trim(),
+      imageUrl: it.imageUrl?.trim() || "",
+      updateBuyPrice,
+    })),
+  });
+
+  const handleSavePending = async () => {
+    if (!purchase) return;
+    const active = items.filter((it) => it.action !== "skip");
+    if (!active.length) {
+      toast({
+        title: "Sin ítems activos",
+        description: "Dejá al menos un producto en el pedido.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const token = localStorage.getItem("token");
+    if (!token) return;
+
+    try {
+      setSavingPending(true);
+      const res = await fetch("/api/supplier-sync/receive", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(buildPayload()),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        toast({
+          title: "No se pudo guardar",
+          description: data.error || "Revisá los datos e intentá de nuevo.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      toast({
+        title: "Cambios guardados en pendiente",
+        description: "El pedido sigue pendiente de llegada sin modificar stock.",
+      });
+      onConfirmed();
+      onOpenChange(false);
+    } catch {
+      toast({
+        title: "Error de conexión",
+        description: "No se pudo actualizar el pedido pendiente.",
+        variant: "destructive",
+      });
+    } finally {
+      setSavingPending(false);
+    }
+  };
+
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!purchase) return;
@@ -135,30 +275,7 @@ export function ReceiveOrderDialog({
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          purchaseId: purchase._id,
-          storeId,
-          shippingCost: parseFloat(shippingCost) || 0,
-          commissionCost: parseFloat(commissionCost) || 0,
-          otherCosts: parseFloat(otherCosts) || 0,
-          notes,
-          updateBuyPrice,
-          items: items.map((it) => ({
-            index: it.index,
-            action: it.action,
-            productId: it.productId,
-            name: it.name.trim(),
-            quantity: Math.max(1, parseInt(it.quantity, 10) || 1),
-            unitCost: Math.max(0, parseFloat(it.unitCost) || 0),
-            sellPrice:
-              it.action === "create"
-                ? Math.max(0, parseFloat(it.sellPrice) || 0)
-                : undefined,
-            category: it.category.trim() || "General",
-            brand: it.brand.trim(),
-            updateBuyPrice,
-          })),
-        }),
+        body: JSON.stringify(buildPayload()),
       });
 
       const data = await res.json();
@@ -283,34 +400,65 @@ export function ReceiveOrderDialog({
                   </div>
 
                   {!skipped && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <div className="space-y-1">
-                        <Label className="text-[11px]">Cant. recibida</Label>
-                        <Input
-                          type="number"
-                          min="1"
-                          value={item.quantity}
-                          onChange={(e) =>
-                            updateField(idx, "quantity", e.target.value)
-                          }
-                          className="h-8 bg-white text-xs font-bold"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <Label className="text-[11px]">Costo unit. ($)</Label>
-                        <Input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={item.unitCost}
-                          onChange={(e) =>
-                            updateField(idx, "unitCost", e.target.value)
-                          }
-                          className="h-8 bg-white text-xs"
-                        />
-                      </div>
-                      {item.action === "create" && (
-                        <>
+                    <div className="space-y-2">
+                      {item.action === "restock" &&
+                        item.prevBuyPrice > 0 &&
+                        Math.abs((parseFloat(item.unitCost) || 0) - item.prevBuyPrice) >= 0.01 && (
+                          <div className="flex items-center justify-between rounded bg-amber-50 border border-amber-200 px-2.5 py-1 text-[11px] text-amber-900">
+                            <span>
+                              Costo anterior en catálogo:{" "}
+                              <strong>{formatToARS(item.prevBuyPrice)}</strong> →
+                              Nuevo:{" "}
+                              <strong>
+                                {formatToARS(parseFloat(item.unitCost) || 0)}
+                              </strong>
+                            </span>
+                            <span className="font-semibold">
+                              Revisá tu precio de venta
+                            </span>
+                          </div>
+                        )}
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Cant. recibida</Label>
+                          <Input
+                            type="number"
+                            min="1"
+                            value={item.quantity}
+                            onChange={(e) =>
+                              updateField(idx, "quantity", e.target.value)
+                            }
+                            className="h-8 bg-white text-xs font-bold"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Costo unit. ($)</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={item.unitCost}
+                            onChange={(e) =>
+                              updateField(idx, "unitCost", e.target.value)
+                            }
+                            className="h-8 bg-white text-xs"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Precio Venta ($)</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={item.sellPrice}
+                            onChange={(e) =>
+                              updateField(idx, "sellPrice", e.target.value)
+                            }
+                            className="h-8 bg-white text-xs font-semibold"
+                          />
+                        </div>
+                        {item.action === "create" && (
                           <div className="space-y-1">
                             <Label className="text-[11px]">Categoría</Label>
                             <Input
@@ -321,20 +469,36 @@ export function ReceiveOrderDialog({
                               className="h-8 bg-white text-xs"
                             />
                           </div>
-                          <div className="space-y-1">
-                            <Label className="text-[11px]">Precio Venta ($)</Label>
-                            <Input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              value={item.sellPrice}
+                        )}
+                      </div>
+
+                      {item.action === "create" && (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                          <Input
+                            placeholder="URL de imagen del producto..."
+                            value={item.imageUrl || ""}
+                            onChange={(e) =>
+                              updateField(idx, "imageUrl", e.target.value)
+                            }
+                            className="h-8 flex-1 bg-white text-xs"
+                          />
+                          <label className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md border bg-white px-2.5 text-xs font-medium text-gray-700 hover:bg-slate-50 shrink-0">
+                            {uploadingIdx === idx ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <ImagePlus className="h-3.5 w-3.5 text-indigo-600" />
+                            )}
+                            {uploadingIdx === idx ? "Subiendo..." : "Subir foto"}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
                               onChange={(e) =>
-                                updateField(idx, "sellPrice", e.target.value)
+                                handleImageFile(idx, e.target.files?.[0])
                               }
-                              className="h-8 bg-white text-xs font-semibold"
                             />
-                          </div>
-                        </>
+                          </label>
+                        </div>
                       )}
                     </div>
                   )}
@@ -399,7 +563,7 @@ export function ReceiveOrderDialog({
             </span>
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="gap-2 sm:gap-2">
             <Button
               type="button"
               variant="outline"
@@ -408,8 +572,22 @@ export function ReceiveOrderDialog({
               Cancelar
             </Button>
             <Button
+              type="button"
+              variant="outline"
+              onClick={handleSavePending}
+              disabled={saving || savingPending}
+              className="gap-1.5"
+            >
+              {savingPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              Guardar cambios (pendiente)
+            </Button>
+            <Button
               type="submit"
-              disabled={saving}
+              disabled={saving || savingPending}
               className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
             >
               {saving ? (

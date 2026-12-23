@@ -15,6 +15,7 @@ import {
   canonicalizeProductUrl,
   executeInventoryItem,
   extractDomain,
+  uploadRemoteImageToCloudinary,
 } from "@/lib/supplierSync";
 
 connectDB();
@@ -212,6 +213,10 @@ export async function POST(req: NextRequest) {
           const lineSubtotal = qty * unitCost;
           merchandiseSubtotal += lineSubtotal;
 
+          const uploadedPendingImage = await uploadRemoteImageToCloudinary(
+            item.imageUrl
+          );
+
           purchaseItems.push({
             productName,
             productCode: (item.sku || "").trim(),
@@ -224,7 +229,7 @@ export async function POST(req: NextRequest) {
             category: (item.category || "General").trim() || "General",
             brand: (item.brand || "").trim(),
             description: (item.description || "").trim(),
-            imageUrl: (item.imageUrl || "").trim(),
+            imageUrl: uploadedPendingImage || "",
             supplierSku: (item.sku || "").trim(),
             supplierVariantId: (item.variantId || "").trim(),
             supplierProductUrl: cleanUrl,

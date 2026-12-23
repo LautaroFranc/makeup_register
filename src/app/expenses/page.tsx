@@ -802,6 +802,7 @@ export default function ExpensesPage() {
         onOpenChange={(open) => !open && setReceivingPurchase(null)}
         storeId={activeStoreId}
         purchase={receivingPurchase}
+        catalogProducts={summary?.catalogProducts || []}
         onConfirmed={loadAll}
       />
     </div>

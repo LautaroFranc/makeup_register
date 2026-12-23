@@ -67,17 +67,64 @@
             <h2 style="margin:0;color:#92400e">Pendientes de Llegada (<span id="pending-orders-count">0</span>)</h2>
             <button id="refresh-pending-btn" class="btn-secondary" style="padding:4px 8px;font-size:11px">↻</button>
           </div>
-          <p class="hint" style="margin-bottom:6px">Todavía no sumaron stock. Dale OK cuando llegue el paquete.</p>
+          <p class="hint" style="margin-bottom:6px">Todavía no sumaron stock. Podés editar cantidades/precios/fotos o darle OK cuando llegue.</p>
           <div id="pending-orders-list" class="items-stack"></div>
+        </div>
+
+        <!-- Editor inline de pedido pendiente -->
+        <div id="pending-editor-card" class="card hidden" style="border-color:#60a5fa;background:#eff6ff">
+          <div class="header-top" style="margin-bottom:6px">
+            <h2 style="margin:0;color:#1e3a8a">Editando Pedido Pendiente</h2>
+            <button id="close-pending-edit-btn" class="btn-secondary" style="padding:3px 8px;font-size:11px">Cerrar</button>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="edit-pending-supplier">Proveedor</label>
+              <input id="edit-pending-supplier" type="text" />
+            </div>
+            <div class="field">
+              <label for="edit-pending-date">Fecha</label>
+              <input id="edit-pending-date" type="date" />
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="edit-pending-shipping">Envío ($)</label>
+              <input id="edit-pending-shipping" type="number" min="0" step="0.01" value="0" />
+            </div>
+            <div class="field">
+              <label for="edit-pending-commission">Comisión ($)</label>
+              <input id="edit-pending-commission" type="number" min="0" step="0.01" value="0" />
+            </div>
+          </div>
+          <div id="pending-editor-items" class="items-stack" style="margin:8px 0"></div>
+          <div class="actions" style="flex-direction:column;gap:6px">
+            <button id="save-pending-edit-btn" class="btn-primary full">
+              Guardar Cambios (seguir pendiente)
+            </button>
+            <div class="field-row">
+              <button id="ok-pending-edit-btn" class="btn-success">
+                Dar OK y Subir Stock
+              </button>
+              <button id="delete-pending-edit-btn" class="btn-danger">
+                Eliminar Pendiente
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="card">
           <p class="hint">
-            Abrí el carrito en la web de tu proveedor y leelo en 1 clic. Por defecto se guarda como <strong>pendiente de llegada</strong> hasta que recibas la mercadería.
+            Abrí el carrito en la web de tu proveedor y leelo en 1 clic. Al volver a leer <strong>no se borra ni se pisa</strong> lo que ya seleccionaste.
           </p>
-          <button id="read-cart-btn" class="btn-primary full">
-            Leer Carrito de esta Pestaña
-          </button>
+          <div class="actions">
+            <button id="read-cart-btn" class="btn-primary" style="flex:1">
+              Leer Carrito de esta Pestaña
+            </button>
+            <button id="clear-cart-btn" class="btn-secondary hidden" title="Limpiar lista leída">
+              Limpiar
+            </button>
+          </div>
         </div>
 
         <div id="cart-results" class="hidden">
@@ -204,14 +251,26 @@
               <input id="cap-cost" type="number" min="0" step="0.01" />
             </div>
           </div>
-          <div id="cap-new-fields" class="field-row">
-            <div class="field">
-              <label for="cap-category">Categoría</label>
-              <input id="cap-category" type="text" list="ext-categories-datalist" value="General" />
+          <div id="cap-new-fields">
+            <div class="field-row">
+              <div class="field">
+                <label for="cap-category">Categoría</label>
+                <input id="cap-category" type="text" list="ext-categories-datalist" value="General" />
+              </div>
+              <div class="field">
+                <label for="cap-margin">Margen (%)</label>
+                <input id="cap-margin" type="number" min="0" value="80" />
+              </div>
             </div>
             <div class="field">
-              <label for="cap-margin">Margen (%)</label>
-              <input id="cap-margin" type="number" min="0" value="80" />
+              <label for="cap-image-url">Imagen (URL o subir archivo)</label>
+              <div class="img-upload-row">
+                <input id="cap-image-url" type="text" placeholder="https://... (se sube a Cloudinary)" />
+                <label class="btn-upload-inline">
+                  Subir foto
+                  <input id="cap-image-file" type="file" accept="image/*" class="hidden" />
+                </label>
+              </div>
             </div>
           </div>
           <label class="checkbox-inline" style="margin-bottom:8px">
