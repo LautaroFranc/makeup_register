@@ -40,10 +40,12 @@ import {
   Plus,
   FileDown,
   ExternalLink,
+  Smartphone,
 } from "lucide-react";
 import { formatDate, formatToARS } from "@/lib/utils";
 import { exportPurchasesToPdf } from "@/lib/exportPurchasePdf";
 import { useToast } from "@/hooks/use-toast";
+import { MobileReorderDialog } from "./MobileReorderDialog";
 import {
   BusinessExpenseRecord,
   MerchandisePurchaseRecord,
@@ -87,6 +89,8 @@ export function PurchaseHistoryTab({
     useState<MerchandisePurchaseRecord | null>(null);
   const [revertStockOnDelete, setRevertStockOnDelete] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [reorderingPurchase, setReorderingPurchase] =
+    useState<MerchandisePurchaseRecord | null>(null);
 
   const filteredPurchases = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -375,6 +379,16 @@ export function PurchaseHistoryTab({
                           type="button"
                           variant="outline"
                           size="sm"
+                          className="h-8 gap-1 text-xs border-blue-200 text-blue-700 hover:bg-blue-50"
+                          onClick={() => setReorderingPurchase(p)}
+                        >
+                          <Smartphone className="h-3.5 w-3.5" />
+                          Recomprar (Móvil)
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
                           className="h-8 gap-1 text-xs"
                           onClick={() =>
                             handleExportPdf(
@@ -550,6 +564,16 @@ export function PurchaseHistoryTab({
                                   Dar OK
                                 </Button>
                               )}
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-blue-600 hover:bg-blue-50"
+                                onClick={() => setReorderingPurchase(p)}
+                                title="Recomprar desde el celular (checklist + links)"
+                              >
+                                <Smartphone className="h-4 w-4" />
+                              </Button>
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -808,6 +832,12 @@ export function PurchaseHistoryTab({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <MobileReorderDialog
+        open={Boolean(reorderingPurchase)}
+        onOpenChange={(open) => !open && setReorderingPurchase(null)}
+        purchase={reorderingPurchase}
+      />
     </div>
   );
 }

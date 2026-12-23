@@ -33,6 +33,8 @@ interface ReceiveDraftItem {
   imageUrl?: string;
 }
 
+const EMPTY_CATALOG_PRODUCTS: CatalogProductOption[] = [];
+
 interface ReceiveOrderDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -47,7 +49,7 @@ export function ReceiveOrderDialog({
   onOpenChange,
   storeId,
   purchase,
-  catalogProducts = [],
+  catalogProducts = EMPTY_CATALOG_PRODUCTS,
   onConfirmed,
 }: ReceiveOrderDialogProps) {
   const { toast } = useToast();

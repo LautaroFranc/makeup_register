@@ -10,6 +10,7 @@ import {
   toMoneyString,
 } from "@/lib/expensesHelpers";
 import {
+  canonicalizeProductUrl,
   executeInventoryItem,
   extractDomain,
   uploadRemoteImageToCloudinary,
@@ -30,7 +31,13 @@ interface ReceiveItemOverride {
   marginPercentage?: number;
   category?: string;
   brand?: string;
+  description?: string;
   imageUrl?: string;
+  published?: boolean;
+  sku?: string;
+  variantId?: string;
+  productUrl?: string;
+  supplierDomain?: string;
   updateBuyPrice?: boolean;
 }
 
@@ -178,11 +185,14 @@ export async function POST(req: NextRequest) {
       ? body.items
       : [];
     const overrideByIndex = new Map<number, ReceiveItemOverride>();
+    const appendedOverrides: ReceiveItemOverride[] = [];
     overrides.forEach((ov, i) => {
-      overrideByIndex.set(
-        typeof ov.index === "number" ? ov.index : i,
-        ov
-      );
+      const idx = typeof ov.index === "number" ? ov.index : i;
+      if (idx >= 0 && idx < purchase.items.length) {
+        overrideByIndex.set(idx, ov);
+      } else if (ov && ov.action !== "skip") {
+        appendedOverrides.push(ov);
+      }
     });
 
     const supplierName = (body?.supplier ?? purchase.supplier ?? "Proveedor").trim();
@@ -208,6 +218,15 @@ export async function POST(req: NextRequest) {
       const rawImg = String(
         ov?.imageUrl !== undefined ? ov.imageUrl : saved.imageUrl || ""
       ).trim();
+      if (rawImg && !rawImg.includes("res.cloudinary.com")) {
+        urlsToUpload.add(rawImg);
+      }
+    }
+    for (const ov of appendedOverrides) {
+      const resolvedAction: "restock" | "create" =
+        ov.action === "restock" || ov.productId ? "restock" : "create";
+      if (resolvedAction !== "create") continue;
+      const rawImg = String(ov.imageUrl || "").trim();
       if (rawImg && !rawImg.includes("res.cloudinary.com")) {
         urlsToUpload.add(rawImg);
       }
@@ -284,6 +303,56 @@ export async function POST(req: NextRequest) {
           productUrl: saved.supplierProductUrl || "",
           supplierDomain: saved.supplierDomain || defaultDomain,
           updateBuyPrice: ov?.updateBuyPrice ?? saved.updateBuyPrice,
+        },
+      });
+
+      finalPurchaseItems.push(executed.purchaseItem);
+      merchandiseSubtotal += parseMoney(executed.purchaseItem.subtotal);
+
+      if (executed.kind === "restock") {
+        restockedProducts.push(executed.summaryRecord);
+      } else {
+        createdProducts.push(executed.summaryRecord);
+      }
+    }
+
+    for (const ov of appendedOverrides) {
+      const resolvedAction: "restock" | "create" =
+        ov.action === "create" || ov.action === "restock"
+          ? ov.action
+          : ov.productId
+          ? "restock"
+          : "create";
+      const qty = Math.max(1, Math.floor(Number(ov.quantity) || 1));
+      const unitCost = parseMoney(ov.unitCost);
+      const rawImg = String(ov.imageUrl || "").trim();
+      const cleanUrl = canonicalizeProductUrl(ov.productUrl);
+
+      const executed = await executeInventoryItem({
+        userId: _id,
+        storeId: String(store._id),
+        supplierName,
+        defaultSupplierDomain:
+          extractDomain(ov.supplierDomain) || extractDomain(cleanUrl) || defaultDomain,
+        defaultUpdateBuyPrice,
+        item: {
+          action: resolvedAction,
+          productId: ov.productId,
+          name: (ov.name || "").trim(),
+          quantity: qty,
+          unitCost,
+          sellPrice: ov.sellPrice !== undefined ? parseMoney(ov.sellPrice) : undefined,
+          marginPercentage: ov.marginPercentage ?? 80,
+          category: ov.category || "General",
+          brand: ov.brand || "",
+          description: ov.description || "",
+          imageUrl: preUploadedImages.get(rawImg) || rawImg,
+          published: ov.published ?? true,
+          sku: ov.sku || "",
+          variantId: ov.variantId || "",
+          productUrl: cleanUrl,
+          supplierDomain: extractDomain(ov.supplierDomain) || defaultDomain,
+          updateBuyPrice: ov.updateBuyPrice,
         },
       });
 
@@ -422,8 +491,14 @@ export async function PATCH(req: NextRequest) {
 
     if (overrides.length > 0) {
       const overrideByIndex = new Map<number, ReceiveItemOverride>();
+      const appendedOverrides: ReceiveItemOverride[] = [];
       overrides.forEach((ov, i) => {
-        overrideByIndex.set(typeof ov.index === "number" ? ov.index : i, ov);
+        const idx = typeof ov.index === "number" ? ov.index : i;
+        if (idx >= 0 && idx < purchase.items.length) {
+          overrideByIndex.set(idx, ov);
+        } else if (ov && ov.action !== "skip") {
+          appendedOverrides.push(ov);
+        }
       });
 
       for (let idx = 0; idx < purchase.items.length; idx++) {
@@ -527,6 +602,95 @@ export async function PATCH(req: NextRequest) {
             supplierProductUrl: saved.supplierProductUrl,
             supplierDomain: saved.supplierDomain,
             published: saved.published ?? true,
+          });
+        }
+      }
+
+      for (const ov of appendedOverrides) {
+        const resolvedAction: "restock" | "create" =
+          ov.action === "create" || ov.action === "restock"
+            ? ov.action
+            : ov.productId
+            ? "restock"
+            : "create";
+        const qty = Math.max(1, Math.floor(Number(ov.quantity) || 1));
+        const unitCost = parseMoney(ov.unitCost);
+        const lineSubtotal = qty * unitCost;
+        merchandiseSubtotal += lineSubtotal;
+
+        const cleanUrl = canonicalizeProductUrl(ov.productUrl);
+        const itemDomain =
+          extractDomain(cleanUrl) ||
+          extractDomain(ov.supplierDomain) ||
+          extractDomain(body?.supplier ?? purchase.supplier);
+
+        if (resolvedAction === "restock") {
+          const targetProductId = ov.productId;
+          let resolvedName = (ov.name || "").trim();
+          let resolvedCode = "";
+          let resolvedImage = String(ov.imageUrl || "").trim();
+
+          if (targetProductId && mongoose.isValidObjectId(targetProductId)) {
+            const prod = await Product.findOne({
+              _id: targetProductId,
+              user: _id,
+              store: String(store._id),
+            }).select("_id name code image images");
+            if (prod) {
+              resolvedName = prod.name;
+              resolvedCode = prod.code || "";
+              if (!resolvedImage) {
+                resolvedImage = prod.images?.[0] || prod.image || "";
+              }
+            }
+          }
+
+          nextItems.push({
+            productId: targetProductId,
+            productName: resolvedName || "Producto",
+            productCode: resolvedCode,
+            quantity: qty,
+            unitCost: toMoneyString(unitCost),
+            subtotal: toMoneyString(lineSubtotal),
+            pendingAction: "restock",
+            imageUrl: resolvedImage || undefined,
+            sellPrice:
+              ov.sellPrice !== undefined && parseMoney(ov.sellPrice) > 0
+                ? toMoneyString(ov.sellPrice)
+                : undefined,
+            supplierSku: (ov.sku || "").trim() || undefined,
+            supplierVariantId: (ov.variantId || "").trim() || undefined,
+            supplierProductUrl: cleanUrl || undefined,
+            supplierDomain: itemDomain || undefined,
+            updateBuyPrice: ov.updateBuyPrice ?? true,
+          });
+        } else {
+          const marginPct = Number.isFinite(Number(ov.marginPercentage))
+            ? Math.max(0, Number(ov.marginPercentage))
+            : 80;
+          const rawSell =
+            ov.sellPrice !== undefined && parseMoney(ov.sellPrice) > 0
+              ? parseMoney(ov.sellPrice)
+              : round2(unitCost * (1 + marginPct / 100));
+
+          nextItems.push({
+            productName: (ov.name || "Producto nuevo").trim(),
+            productCode: "",
+            quantity: qty,
+            unitCost: toMoneyString(unitCost),
+            subtotal: toMoneyString(lineSubtotal),
+            pendingAction: "create",
+            sellPrice: toMoneyString(rawSell),
+            marginPercentage: marginPct,
+            category: (ov.category || "General").trim() || "General",
+            brand: (ov.brand || "").trim(),
+            description: (ov.description || "").trim(),
+            imageUrl: String(ov.imageUrl || "").trim(),
+            supplierSku: (ov.sku || "").trim() || undefined,
+            supplierVariantId: (ov.variantId || "").trim() || undefined,
+            supplierProductUrl: cleanUrl || undefined,
+            supplierDomain: itemDomain || undefined,
+            published: ov.published ?? true,
           });
         }
       }

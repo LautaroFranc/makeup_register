@@ -1231,6 +1231,10 @@ async function openPendingEditor(purchase) {
         category: it.category || "General",
         brand: it.brand || "",
         imageUrl: it.imageUrl || catMatch?.image || "",
+        supplierSku: it.supplierSku || "",
+        supplierVariantId: it.supplierVariantId || "",
+        supplierProductUrl: it.supplierProductUrl || "",
+        supplierDomain: it.supplierDomain || "",
       };
     }),
   };
@@ -1292,7 +1296,11 @@ function renderPendingEditorItems() {
         <div style="flex:1;min-width:0">
           <div class="field" style="margin-bottom:4px">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-              <label style="margin:0">Nombre</label>
+              <label style="margin:0">Nombre${
+                it.isNewFromCart
+                  ? ` <span class="badge" style="background:#dbeafe;color:#1e40af">Nuevo del carrito</span>`
+                  : ""
+              }</label>
               <button type="button" data-idx="${idx}" class="ep-remove-btn" title="Quitar producto de este pedido" style="background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:700">✕ Quitar</button>
             </div>
             <input type="text" data-idx="${idx}" class="ep-name" value="${escapeHtml(
@@ -1519,10 +1527,158 @@ function buildPendingEditPayload() {
       category: it.category.trim() || "General",
       brand: it.brand || "",
       imageUrl: it.imageUrl || "",
+      sku: it.supplierSku || undefined,
+      variantId: it.supplierVariantId || undefined,
+      productUrl: it.supplierProductUrl || undefined,
+      supplierDomain: it.supplierDomain || undefined,
       updateBuyPrice: true,
     })),
   };
 }
+
+function collectPendingItemKeys(it) {
+  const keys = [];
+  const url = String(it.supplierProductUrl || it.productUrl || "")
+    .split("?")[0]
+    .split("#")[0]
+    .replace(/\/+$/, "")
+    .toLowerCase();
+  if (url) keys.push(`url:${url}`);
+  const sku = String(it.supplierSku || it.sku || "").trim().toLowerCase();
+  const varId = String(it.supplierVariantId || it.variantId || "").trim().toLowerCase();
+  if (sku) keys.push(`sku:${sku}::${varId}`);
+  if (it.productId) keys.push(`pid:${String(it.productId).trim()}`);
+  const nameKey = String(it.name || "").trim().toLowerCase();
+  if (nameKey) keys.push(`name:${nameKey}`);
+  return keys;
+}
+
+$("merge-cart-to-pending-btn")?.addEventListener("click", async () => {
+  if (!state.editingPending) return;
+  if (!state.token) {
+    showToast("Iniciá sesión primero.", "error");
+    return;
+  }
+
+  const btn = $("merge-cart-to-pending-btn");
+  try {
+    btn.disabled = true;
+    btn.textContent = "Leyendo carrito...";
+
+    const tab = await getActiveTab();
+    const urlObj = new URL(tab.url || "https://example.com");
+    const domain = urlObj.hostname.replace(/^www\./i, "").toLowerCase();
+    const customConfig = state.domainSelectors[domain] || null;
+
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: pageReadSupplierCart,
+      args: [customConfig],
+    });
+
+    if (!result || !result.items?.length) {
+      showToast(
+        "No se encontraron ítems en el carrito de esta pestaña.",
+        "error"
+      );
+      return;
+    }
+
+    const matchRes = await apiFetch("/api/supplier-sync/match", {
+      method: "POST",
+      body: JSON.stringify({
+        storeId: state.storeId,
+        supplierDomain: result.domain,
+        supplierName: result.domain,
+        items: result.items,
+      }),
+    });
+
+    state.categories = matchRes.categories || state.categories;
+    state.catalogOptions = matchRes.catalogOptions || state.catalogOptions;
+    syncCategoryDatalist();
+
+    // Indexar todos los ítems ya dentro del pedido pendiente para NO modificarlos
+    const existingKeys = new Set();
+    for (const existing of state.editingPending.items) {
+      for (const k of collectPendingItemKeys(existing)) {
+        existingKeys.add(k);
+      }
+    }
+
+    let addedCount = 0;
+    let skippedExisting = 0;
+
+    for (const row of matchRes.items || []) {
+      const incoming = row.incoming || {};
+      const candidateKeys = collectPendingItemKeys({
+        supplierProductUrl: incoming.productUrl,
+        supplierSku: incoming.sku,
+        supplierVariantId: incoming.variantId,
+        productId: row.matchedProduct?._id || "",
+        name: row.matchedProduct?.name || incoming.name || "",
+      });
+      // También chequeamos el nombre crudo venido del proveedor
+      const rawName = String(incoming.name || "").trim().toLowerCase();
+      if (rawName) candidateKeys.push(`name:${rawName}`);
+
+      const alreadyInside = candidateKeys.some((k) => existingKeys.has(k));
+      if (alreadyInside) {
+        skippedExisting += 1;
+        continue;
+      }
+
+      const unitCost = Number(incoming.unitCost) || 0;
+      const isMatched = row.status === "matched" && Boolean(row.matchedProduct?._id);
+      const existingSell = Number(row.matchedProduct?.sellPrice) || 0;
+      const defaultMargin =
+        isMatched && unitCost > 0 && existingSell > 0
+          ? Math.max(0, Math.round(((existingSell / unitCost) - 1) * 100))
+          : 80;
+      const sellPrice = isMatched
+        ? 0
+        : Number((unitCost * (1 + defaultMargin / 100)).toFixed(2));
+
+      const newItem = {
+        index: state.editingPending.items.length,
+        action: isMatched ? "restock" : "create",
+        productId: row.matchedProduct?._id || "",
+        name: isMatched ? row.matchedProduct.name : incoming.name || "Producto nuevo",
+        quantity: Math.max(1, Number(incoming.quantity) || 1),
+        unitCost,
+        sellPrice,
+        marginPercentage: defaultMargin,
+        category: state.categories[0] || "General",
+        brand: incoming.brand || "",
+        imageUrl: incoming.imageUrl || row.matchedProduct?.image || "",
+        supplierSku: incoming.sku || "",
+        supplierVariantId: incoming.variantId || "",
+        supplierProductUrl: incoming.productUrl || "",
+        supplierDomain: incoming.supplierDomain || result.domain || "",
+        isNewFromCart: true,
+      };
+
+      state.editingPending.items.push(newItem);
+      for (const k of collectPendingItemKeys(newItem)) {
+        existingKeys.add(k);
+      }
+      if (rawName) existingKeys.add(`name:${rawName}`);
+      addedCount += 1;
+    }
+
+    renderPendingEditorItems();
+    showToast(
+      addedCount > 0
+        ? `Se agregaron ${addedCount} producto(s) nuevo(s) del carrito (${skippedExisting} ya estaban y no se tocaron). Recordá guardar cambios.`
+        : `Los ${skippedExisting} producto(s) del carrito ya estaban en este pedido y se mantuvieron sin cambios.`
+    );
+  } catch (err) {
+    showToast(err.message || "No se pudo actualizar desde el carrito.", "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "+ Agregar nuevos del carrito (sin cambiar los actuales)";
+  }
+});
 
 $("close-pending-edit-btn").addEventListener("click", closePendingEditor);
 

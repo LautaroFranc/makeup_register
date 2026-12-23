@@ -68,6 +68,8 @@ function toDateInputValue(iso: string): string {
   return `${y}-${m}-${day}`;
 }
 
+const EMPTY_CATEGORIES: string[] = [];
+
 const EMPTY_ITEM: ItemDraft = {
   productId: "__custom__",
   productName: "",
@@ -89,7 +91,7 @@ export function PurchaseFormDialog({
   onOpenChange,
   storeId,
   catalogProducts,
-  categories = [],
+  categories = EMPTY_CATEGORIES,
   editingPurchase,
   onSaved,
 }: PurchaseFormDialogProps) {
@@ -152,7 +154,8 @@ export function PurchaseFormDialog({
     }
     setProductFilter("");
     setImportingIdx(null);
-  }, [open, editingPurchase, categories]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, editingPurchase]);
 
   const filteredProducts = useMemo(() => {
     const q = productFilter.trim().toLowerCase();
