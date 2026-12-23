@@ -388,14 +388,15 @@ function buildCartItemCard(item, idx) {
       ? "Omitido"
       : "Reposición";
 
-  const imgHtml = item.incoming.imageUrl
-    ? `<img src="${item.incoming.imageUrl}" class="item-img" />`
-    : `<div class="item-img"></div>`;
-
   const selectedCatalog =
     state.catalogOptions.find((p) => p._id === item.productId) ||
     item.matchedProduct ||
     null;
+
+  const displayImg = item.incoming.imageUrl || selectedCatalog?.image || "";
+  const imgHtml = displayImg
+    ? `<img src="${escapeHtml(displayImg)}" class="item-img" />`
+    : `<div class="item-img"></div>`;
 
   let costNoticeHtml = "";
   if (item.action === "restock") {
@@ -1147,19 +1148,24 @@ async function openPendingEditor(purchase) {
       : todayISO(),
     shippingCost: purchase.shippingCost || "0",
     commissionCost: purchase.commissionCost || "0",
-    items: (purchase.items || []).map((it, idx) => ({
-      index: idx,
-      action: it.pendingAction || (it.productId ? "restock" : "create"),
-      productId: it.productId || "",
-      name: it.productName || "",
-      quantity: Number(it.quantity) || 1,
-      unitCost: parseFloat(it.unitCost) || 0,
-      sellPrice: parseFloat(it.sellPrice) || 0,
-      marginPercentage: it.marginPercentage ?? 80,
-      category: it.category || "General",
-      brand: it.brand || "",
-      imageUrl: it.imageUrl || "",
-    })),
+    items: (purchase.items || []).map((it, idx) => {
+      const catMatch = it.productId
+        ? state.catalogOptions.find((p) => p._id === it.productId)
+        : null;
+      return {
+        index: idx,
+        action: it.pendingAction || (it.productId ? "restock" : "create"),
+        productId: it.productId || "",
+        name: it.productName || "",
+        quantity: Number(it.quantity) || 1,
+        unitCost: parseFloat(it.unitCost) || 0,
+        sellPrice: parseFloat(it.sellPrice) || 0,
+        marginPercentage: it.marginPercentage ?? 80,
+        category: it.category || "General",
+        brand: it.brand || "",
+        imageUrl: it.imageUrl || catMatch?.image || "",
+      };
+    }),
   };
 
   $("edit-pending-supplier").value = state.editingPending.supplier;
@@ -1188,8 +1194,13 @@ function renderPendingEditorItems() {
         : ""
     }`;
 
-    const imgPreview = it.imageUrl
-      ? `<img src="${escapeHtml(it.imageUrl)}" class="item-img" />`
+    const catMatch = it.productId
+      ? state.catalogOptions.find((p) => p._id === it.productId)
+      : null;
+    const resolvedImg = it.imageUrl || catMatch?.image || "";
+
+    const imgPreview = resolvedImg
+      ? `<img src="${escapeHtml(resolvedImg)}" class="item-img" />`
       : `<div class="item-img"></div>`;
 
     card.innerHTML = `
@@ -1320,6 +1331,9 @@ function renderPendingEditorItems() {
       const found = state.catalogOptions.find((p) => p._id === pid);
       if (found) {
         state.editingPending.items[idx].name = found.name;
+        if (found.image) {
+          state.editingPending.items[idx].imageUrl = found.image;
+        }
         if (!state.editingPending.items[idx].sellPrice) {
           state.editingPending.items[idx].sellPrice = Number(found.sellPrice) || 0;
         }

@@ -175,6 +175,7 @@ export async function POST(req: NextRequest) {
           buyPrice: parseMoney(p.buyPrice),
           sellPrice: parseMoney(p.sellPrice),
           category: p.category || "",
+          image: p.images?.[0] || p.image || "",
         }))
         .sort((a, b) => a.name.localeCompare(b.name, "es")),
       items: matchedItems,

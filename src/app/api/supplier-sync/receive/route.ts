@@ -62,11 +62,53 @@ export async function GET(req: NextRequest) {
       .sort({ purchaseDate: -1, createdAt: -1 })
       .lean();
 
+    const missingImgProductIds = Array.from(
+      new Set(
+        (pending as any[]).flatMap((p) =>
+          (p.items || [])
+            .filter(
+              (it: any) =>
+                !it.imageUrl &&
+                it.productId &&
+                mongoose.isValidObjectId(it.productId)
+            )
+            .map((it: any) => String(it.productId))
+        )
+      )
+    );
+
+    const productImgMap = new Map<string, string>();
+    if (missingImgProductIds.length > 0) {
+      const prods = await Product.find({
+        _id: { $in: missingImgProductIds },
+        user: _id,
+        store: String(store._id),
+      })
+        .select("_id image images")
+        .lean();
+
+      for (const prod of prods as any[]) {
+        const img = prod.images?.[0] || prod.image || "";
+        if (img) productImgMap.set(String(prod._id), img);
+      }
+    }
+
+    const enrichedPending = (pending as any[]).map((p) => ({
+      ...p,
+      items: (p.items || []).map((it: any) => ({
+        ...it,
+        imageUrl:
+          it.imageUrl ||
+          (it.productId ? productImgMap.get(String(it.productId)) : "") ||
+          "",
+      })),
+    }));
+
     return NextResponse.json({
       success: true,
       store: { _id: String(store._id), name: store.storeName || store.name },
-      purchases: pending,
-      total: pending.length,
+      purchases: enrichedPending,
+      total: enrichedPending.length,
     });
   } catch (error: any) {
     console.error("Error listing pending purchases:", error);
@@ -410,16 +452,21 @@ export async function PATCH(req: NextRequest) {
           const targetProductId = ov?.productId || saved.productId;
           let resolvedName = (ov?.name || saved.productName || "").trim();
           let resolvedCode = saved.productCode || "";
+          let resolvedImage = saved.imageUrl || "";
 
           if (targetProductId && mongoose.isValidObjectId(targetProductId)) {
             const prod = await Product.findOne({
               _id: targetProductId,
               user: _id,
               store: String(store._id),
-            }).select("_id name code");
+            }).select("_id name code image images");
             if (prod) {
               resolvedName = prod.name;
               resolvedCode = prod.code || "";
+              const prodImg = prod.images?.[0] || prod.image || "";
+              if (!resolvedImage || (ov?.productId && ov.productId !== saved.productId)) {
+                resolvedImage = prodImg || resolvedImage;
+              }
             }
           }
 
@@ -431,6 +478,9 @@ export async function PATCH(req: NextRequest) {
             unitCost: toMoneyString(unitCost),
             subtotal: toMoneyString(lineSubtotal),
             pendingAction: "restock",
+            imageUrl:
+              (ov?.imageUrl !== undefined ? ov.imageUrl : resolvedImage) ||
+              undefined,
             sellPrice:
               ov?.sellPrice !== undefined && parseMoney(ov.sellPrice) > 0
                 ? toMoneyString(ov.sellPrice)

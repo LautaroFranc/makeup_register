@@ -157,7 +157,7 @@ export async function POST(req: NextRequest) {
             _id: item.productId,
             user: _id,
             store: storeId,
-          }).select("_id name code");
+          }).select("_id name code image images");
 
           if (!existing) {
             return NextResponse.json(
@@ -180,6 +180,11 @@ export async function POST(req: NextRequest) {
             unitCost: toMoneyString(unitCost),
             subtotal: toMoneyString(lineSubtotal),
             pendingAction: "restock",
+            imageUrl:
+              (item.imageUrl || "").trim() ||
+              existing.images?.[0] ||
+              existing.image ||
+              undefined,
             sellPrice:
               item.sellPrice !== undefined && parseMoney(item.sellPrice) > 0
                 ? toMoneyString(item.sellPrice)
