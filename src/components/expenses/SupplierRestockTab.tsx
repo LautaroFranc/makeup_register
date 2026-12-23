@@ -37,6 +37,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  History,
   Link2,
   Loader2,
   Package,
@@ -45,6 +46,7 @@ import {
   ShoppingCart,
 } from "lucide-react";
 import { formatToARS } from "@/lib/utils";
+import { PriceHistoryModal } from "./PriceHistoryModal";
 
 interface RestockSuggestion {
   productId: string;
@@ -119,6 +121,10 @@ export function SupplierRestockTab({ storeId }: SupplierRestockTabProps) {
     supplierVariantId: "",
   });
   const [savingLink, setSavingLink] = useState(false);
+  const [historyTarget, setHistoryTarget] = useState<{
+    productId: string;
+    name: string;
+  } | null>(null);
 
   const loadSuggestions = useCallback(async () => {
     const token = localStorage.getItem("token");
@@ -573,6 +579,22 @@ export function SupplierRestockTab({ storeId }: SupplierRestockTabProps) {
                           {item.supplierName || item.supplierDomain || "Sin proveedor"}
                         </span>
                         <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setHistoryTarget({
+                                productId: item.productId,
+                                name: item.name,
+                              })
+                            }
+                            className="h-7 gap-1 text-xs"
+                            title="Historial de precios del proveedor"
+                          >
+                            <History className="h-3 w-3" />
+                            Precios
+                          </Button>
                           {item.supplierProductUrl && (
                             <a
                               href={item.supplierProductUrl}
@@ -695,6 +717,21 @@ export function SupplierRestockTab({ storeId }: SupplierRestockTabProps) {
 
                           <TableCell className="text-right">
                             <div className="flex items-center justify-end gap-1.5">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  setHistoryTarget({
+                                    productId: item.productId,
+                                    name: item.name,
+                                  })
+                                }
+                                className="h-8 gap-1 text-xs"
+                                title="Ver historial de precios del proveedor"
+                              >
+                                <History className="h-3.5 w-3.5" />
+                              </Button>
                               {item.supplierProductUrl && (
                                 <a
                                   href={item.supplierProductUrl}
@@ -730,6 +767,15 @@ export function SupplierRestockTab({ storeId }: SupplierRestockTabProps) {
           )}
         </CardContent>
       </Card>
+
+      {/* Modal historial de precios del producto */}
+      <PriceHistoryModal
+        open={Boolean(historyTarget)}
+        onOpenChange={(open) => !open && setHistoryTarget(null)}
+        storeId={storeId}
+        productId={historyTarget?.productId || null}
+        productNameFallback={historyTarget?.name}
+      />
 
       {/* Modal para vincular producto ↔ proveedor */}
       <Dialog

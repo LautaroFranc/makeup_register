@@ -402,15 +402,22 @@ function buildCartItemCard(item, idx) {
   if (item.action === "restock") {
     const prevBuy = Number(selectedCatalog?.buyPrice) || 0;
     const newCost = Number(item.unitCost) || 0;
+    const histBtn = item.productId
+      ? `<button type="button" data-pid="${escapeHtml(item.productId)}" data-name="${escapeHtml(selectedCatalog?.name || item.incoming.name)}" class="item-price-history-btn" style="padding:2px 6px;font-size:10px;background:#fff;border:1px solid #cbd5e1;color:#1e40af">Historial</button>`
+      : "";
+
     if (newCost <= 0) {
       costNoticeHtml = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;background:#fef3c7;color:#92400e;border-radius:6px;padding:5px 8px;font-size:11px">
           <span>⚠ No se detectó precio en la web. Ingresalo arriba.</span>
-          ${
-            prevBuy > 0
-              ? `<button type="button" data-idx="${idx}" data-cost="${prevBuy}" class="use-prev-cost-btn" style="padding:2px 6px;font-size:10px;background:#fff;border:1px solid #f59e0b;color:#92400e">Usar $${prevBuy}</button>`
-              : ""
-          }
+          <div style="display:flex;gap:4px;align-items:center">
+            ${
+              prevBuy > 0
+                ? `<button type="button" data-idx="${idx}" data-cost="${prevBuy}" class="use-prev-cost-btn" style="padding:2px 6px;font-size:10px;background:#fff;border:1px solid #f59e0b;color:#92400e">Usar $${prevBuy}</button>`
+                : ""
+            }
+            ${histBtn}
+          </div>
         </div>
       `;
     } else if (prevBuy > 0 && Math.abs(newCost - prevBuy) >= 0.01) {
@@ -420,12 +427,21 @@ function buildCartItemCard(item, idx) {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;background:${
           isUp ? "#fef2f2" : "#ecfdf5"
         };color:${isUp ? "#991b1b" : "#065f46"};border-radius:6px;padding:5px 8px;font-size:11px">
-          <span>Costo ant: <strong>$${prevBuy}</strong> → Proveedor: <strong>$${newCost}</strong></span>
-          <strong>${isUp ? `+${diffPct}%` : `${diffPct}%`}</strong>
+          <span>Costo ant: <strong>$${prevBuy}</strong> → Proveedor: <strong>$${newCost}</strong> <strong>(${
+        isUp ? `+${diffPct}%` : `${diffPct}%`
+      })</strong></span>
+          ${histBtn}
         </div>
       `;
     } else if (prevBuy > 0) {
-      costNoticeHtml = `<div style="font-size:11px;color:#64748b">Costo anterior en catálogo: $${prevBuy}</div>`;
+      costNoticeHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:#64748b">
+          <span>Costo anterior en catálogo: $${prevBuy}</span>
+          ${histBtn}
+        </div>
+      `;
+    } else if (histBtn) {
+      costNoticeHtml = `<div style="display:flex;justify-content:flex-end">${histBtn}</div>`;
     }
   }
 
@@ -783,6 +799,14 @@ function renderCartItems() {
       } catch (err) {
         showToast(err.message, "error");
       }
+    });
+  });
+
+  container.querySelectorAll(".item-price-history-btn").forEach((el) => {
+    el.addEventListener("click", () => {
+      const pid = el.dataset.pid;
+      const pname = el.dataset.name || "Producto";
+      if (pid) openPriceHistoryDrawer(pid, pname);
     });
   });
 }
@@ -1255,7 +1279,14 @@ function renderPendingEditorItems() {
         </div>
         <div class="field" style="margin-bottom:0">
           <label>Nuevo P. Venta ($ opcional)</label>
-          <input type="number" min="0" step="0.01" data-idx="${idx}" class="ep-sell" value="${it.sellPrice}" />
+          <div style="display:flex;gap:4px;align-items:center">
+            <input type="number" min="0" step="0.01" data-idx="${idx}" class="ep-sell" value="${it.sellPrice}" style="flex:1" />
+            ${
+              it.productId
+                ? `<button type="button" data-pid="${escapeHtml(it.productId)}" data-name="${escapeHtml(it.name)}" class="btn-secondary ep-price-history-btn" style="padding:5px 7px;font-size:10px;white-space:nowrap">Historial</button>`
+                : ""
+            }
+          </div>
         </div>
       `;
       card.appendChild(wrap);
@@ -1373,6 +1404,14 @@ function renderPendingEditorItems() {
       } catch (err) {
         showToast(err.message, "error");
       }
+    });
+  });
+
+  container.querySelectorAll(".ep-price-history-btn").forEach((el) => {
+    el.addEventListener("click", () => {
+      const pid = el.dataset.pid;
+      const pname = el.dataset.name || "Producto";
+      if (pid) openPriceHistoryDrawer(pid, pname);
     });
   });
 }
@@ -1604,8 +1643,11 @@ function buildRestockItemCard(s, idx) {
           <span class="badge ${badgeClass}">${s.priority.toUpperCase()}</span>
           <span style="font-size:11px;color:#64748b">Stock: ${s.currentStock} · ${s.dailyVelocity}/día</span>
         </div>
-        <div style="font-size:11px;margin-top:3px;color:${linked ? "#059669" : "#b45309"}">
-          ${linked ? `Vinculado (${escapeHtml(s.supplierDomain || s.supplierSku)})` : "Sin link/SKU de proveedor"} · Costo: $${Number(s.lastSupplierPrice || s.buyPrice || 0)}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:3px">
+          <span style="font-size:11px;color:${linked ? "#059669" : "#b45309"}">
+            ${linked ? `Vinculado (${escapeHtml(s.supplierDomain || s.supplierSku)})` : "Sin link/SKU"} · $${Number(s.lastSupplierPrice || s.buyPrice || 0)}
+          </span>
+          <button type="button" data-pid="${escapeHtml(s.productId)}" data-name="${escapeHtml(s.name)}" class="btn-secondary restock-history-btn" style="padding:2px 6px;font-size:10px">Historial</button>
         </div>
       </div>
       <input type="number" min="1" data-idx="${idx}" class="restock-qty" value="${s.orderQty}" style="width:58px;height:30px;text-align:center" />
@@ -1746,6 +1788,116 @@ function renderRestockList() {
       );
     });
   });
+
+  listEl.querySelectorAll(".restock-history-btn").forEach((el) => {
+    el.addEventListener("click", () => {
+      const pid = el.dataset.pid;
+      const pname = el.dataset.name || "Producto";
+      if (pid) openPriceHistoryDrawer(pid, pname);
+    });
+  });
+}
+
+$("close-price-history-btn")?.addEventListener("click", () => {
+  $("price-history-card")?.classList.add("hidden");
+});
+
+async function openPriceHistoryDrawer(productId, fallbackName) {
+  const card = $("price-history-card");
+  const titleEl = $("price-history-title");
+  const subEl = $("price-history-subtitle");
+  const statsEl = $("price-history-stats");
+  const listEl = $("price-history-list");
+  if (!card || !statsEl || !listEl) return;
+
+  titleEl.textContent = `Historial: ${fallbackName || "Producto"}`;
+  subEl.textContent = "Cargando registros...";
+  statsEl.innerHTML = "";
+  listEl.innerHTML = "";
+  card.classList.remove("hidden");
+  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  try {
+    const qs = new URLSearchParams({
+      productId,
+      ...(state.storeId ? { storeId: state.storeId } : {}),
+    });
+    const data = await apiFetch(`/api/supplier-sync/price-history?${qs.toString()}`);
+    const entries = data.entries || [];
+    const st = data.stats || {};
+    const prod = data.product;
+
+    if (prod?.name) {
+      titleEl.textContent = `Historial: ${prod.name}`;
+    }
+    subEl.textContent = entries.length
+      ? `${entries.length} registro(s) · Venta actual: $${Number(prod?.sellPrice || 0)}`
+      : "Todavía no hay registros para este producto.";
+
+    if (entries.length > 0) {
+      const totPct = Number(st.totalChangePercent) || 0;
+      const pctColor = totPct > 0 ? "#dc2626" : totPct < 0 ? "#059669" : "#475569";
+      statsEl.innerHTML = `
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:6px">
+          <div style="font-size:10px;color:#64748b">Mín / Máx</div>
+          <div style="font-size:11px;font-weight:700">$${st.minCost || 0} / $${st.maxCost || 0}</div>
+        </div>
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:6px">
+          <div style="font-size:10px;color:#64748b">Promedio</div>
+          <div style="font-size:11px;font-weight:700">$${st.avgCost || 0}</div>
+        </div>
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:6px">
+          <div style="font-size:10px;color:#64748b">Acumulado</div>
+          <div style="font-size:11px;font-weight:700;color:${pctColor}">${totPct > 0 ? `+${totPct}%` : `${totPct}%`}</div>
+        </div>
+      `;
+
+      const sourceLabel = {
+        compra: "Compra",
+        carrito_web: "Carrito web",
+        manual: "Manual",
+      };
+
+      entries.forEach((e) => {
+        const pct = Number(e.changePercent) || 0;
+        const badgeBg = pct > 0 ? "#fee2e2" : pct < 0 ? "#dcfce7" : "#f1f5f9";
+        const badgeFg = pct > 0 ? "#991b1b" : pct < 0 ? "#166534" : "#475569";
+        const dateStr = e.recordedAt
+          ? new Date(e.recordedAt).toLocaleDateString("es-AR")
+          : "";
+
+        const row = document.createElement("div");
+        row.style.cssText =
+          "display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;font-size:11px";
+        row.innerHTML = `
+          <div style="min-width:0">
+            <div style="font-weight:600;color:#0f172a">${escapeHtml(dateStr)} · ${escapeHtml(
+          sourceLabel[e.source] || "Compra"
+        )}</div>
+            <div style="font-size:10px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(
+              e.supplierName || e.supplierDomain || "Proveedor"
+            )}${e.notes ? ` · ${escapeHtml(e.notes)}` : ""}</div>
+          </div>
+          <div style="text-align:right;flex-shrink:0">
+            <div>
+              ${
+                e.previousCost
+                  ? `<span style="color:#94a3b8;text-decoration:line-through;margin-right:4px">$${e.previousCost}</span>`
+                  : ""
+              }
+              <strong>$${e.unitCost}</strong>
+            </div>
+            <span style="display:inline-block;padding:1px 5px;border-radius:999px;font-size:10px;font-weight:700;background:${badgeBg};color:${badgeFg}">
+              ${pct > 0 ? `+${pct}%` : `${pct}%`}
+            </span>
+          </div>
+        `;
+        listEl.appendChild(row);
+      });
+    }
+  } catch (err) {
+    subEl.textContent = err.message || "Error al consultar el historial.";
+  }
 }
 
 $("refresh-restock-btn").addEventListener("click", fetchRestockSuggestions);

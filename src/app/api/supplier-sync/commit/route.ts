@@ -17,6 +17,10 @@ import {
   extractDomain,
   uploadRemoteImageToCloudinary,
 } from "@/lib/supplierSync";
+import {
+  recordPurchasePriceHistory,
+  recordSupplierPriceEntry,
+} from "@/lib/supplierPriceHistory";
 
 connectDB();
 
@@ -315,6 +319,30 @@ export async function POST(req: NextRequest) {
           notes ||
           `Sincronizado desde carrito${supplierDomain ? ` (${supplierDomain})` : ""}`,
       });
+
+      if (mode === "immediate" && createdPurchase) {
+        await recordPurchasePriceHistory(createdPurchase);
+      }
+    } else if (mode === "immediate" && purchaseItems.length > 0) {
+      for (const pi of purchaseItems) {
+        const cost = parseMoney(pi.unitCost);
+        if (!(cost > 0) || !pi.productId) continue;
+        await recordSupplierPriceEntry({
+          userId: String(_id),
+          storeId,
+          productId: String(pi.productId),
+          productName: pi.productName,
+          productCode: pi.productCode || "",
+          supplierName,
+          supplierDomain: pi.supplierDomain || supplierDomain,
+          supplierProductUrl: pi.supplierProductUrl || "",
+          supplierSku: pi.supplierSku || "",
+          unitCost: cost,
+          source: "compra",
+          recordedAt: purchaseDate,
+          onlyIfChanged: false,
+        });
+      }
     }
 
     const pendingRestockCount =

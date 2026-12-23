@@ -6,6 +6,7 @@ import { authMiddleware } from "../../middleware";
 import { parseMoney, resolveUserStore } from "@/lib/expensesHelpers";
 import { canonicalizeProductUrl, extractDomain } from "@/lib/supplierSync";
 import { rankProductsBySearch } from "@/lib/smartSearch";
+import { recordSupplierPriceEntry } from "@/lib/supplierPriceHistory";
 
 connectDB();
 
@@ -55,7 +56,7 @@ export async function POST(req: NextRequest) {
     const [catalogProducts, categories] = await Promise.all([
       Product.find({ user: _id, store: String(store._id) })
         .select(
-          "_id name brand category code barcode stock buyPrice sellPrice image images supplierName supplierDomain supplierProductUrl supplierSku supplierVariantId"
+          "_id name brand category code barcode stock buyPrice sellPrice lastSupplierPrice image images supplierName supplierDomain supplierProductUrl supplierSku supplierVariantId"
         )
         .lean(),
       Category.find({ user: _id, store: String(store._id), isActive: true })
@@ -153,12 +154,36 @@ export async function POST(req: NextRequest) {
               stock: Number(matchedProduct.stock) || 0,
               buyPrice: parseMoney(matchedProduct.buyPrice),
               sellPrice: parseMoney(matchedProduct.sellPrice),
+              lastSupplierPrice: parseMoney(matchedProduct.lastSupplierPrice),
               image: matchedProduct.images?.[0] || matchedProduct.image || null,
             }
           : null,
         candidates,
       };
     });
+
+    // Registrar observaciones de cambio de precio en historial (sin duplicar si no cambió)
+    try {
+      for (const m of matchedItems) {
+        if (!m.matchedProduct || !(m.incoming.unitCost > 0)) continue;
+        await recordSupplierPriceEntry({
+          userId: String(_id),
+          storeId: String(store._id),
+          productId: m.matchedProduct._id,
+          productName: m.matchedProduct.name,
+          productCode: m.matchedProduct.code,
+          supplierName: m.incoming.supplierName || supplierName,
+          supplierDomain: m.incoming.supplierDomain || supplierDomain,
+          supplierProductUrl: m.incoming.productUrl,
+          supplierSku: m.incoming.sku,
+          unitCost: m.incoming.unitCost,
+          source: "carrito_web",
+          onlyIfChanged: true,
+        });
+      }
+    } catch (histErr) {
+      console.warn("No se pudo guardar historial de precios en match:", histErr);
+    }
 
     const categoryNames = (categories as any[]).map((c) => c.name);
 

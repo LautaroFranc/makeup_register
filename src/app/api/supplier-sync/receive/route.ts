@@ -14,6 +14,7 @@ import {
   extractDomain,
   uploadRemoteImageToCloudinary,
 } from "@/lib/supplierSync";
+import { recordPurchasePriceHistory } from "@/lib/supplierPriceHistory";
 import Product from "@/models/Product";
 
 connectDB();
@@ -334,6 +335,7 @@ export async function POST(req: NextRequest) {
     purchase.receivedAt = new Date();
 
     await purchase.save();
+    await recordPurchasePriceHistory(purchase);
 
     return NextResponse.json({
       success: true,
@@ -596,6 +598,7 @@ export async function PATCH(req: NextRequest) {
     purchase.totalCost = toMoneyString(totalCostNum);
 
     await purchase.save();
+    await recordPurchasePriceHistory(purchase);
 
     return NextResponse.json({
       success: true,

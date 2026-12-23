@@ -60,6 +60,19 @@
 
       <div id="toast" class="toast hidden"></div>
 
+      <!-- Drawer reutilizable: Historial de precios del proveedor -->
+      <section id="price-history-card" class="card hidden" style="border-color:#93c5fd;background:#f8fafc">
+        <div class="header-top" style="margin-bottom:6px">
+          <div style="min-width:0">
+            <h2 id="price-history-title" style="margin:0;color:#1e3a8a">Historial de Precios</h2>
+            <p id="price-history-subtitle" class="hint" style="margin:2px 0 0"></p>
+          </div>
+          <button id="close-price-history-btn" type="button" class="btn-secondary" style="padding:3px 8px;font-size:11px">Cerrar</button>
+        </div>
+        <div id="price-history-stats" style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px"></div>
+        <div id="price-history-list" class="items-stack" style="max-height:260px;overflow-y:auto"></div>
+      </section>
+
       <!-- TAB 1: CARRITO -> APP (Fase 2) -->
       <section id="tab-cart-sync" class="tab-content active">
         <div id="pending-orders-card" class="card hidden" style="border-color:#fcd34d;background:#fffbeb">

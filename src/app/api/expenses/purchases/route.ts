@@ -3,6 +3,8 @@ import mongoose from "mongoose";
 import connectDB from "@/config/db";
 import MerchandisePurchase, { IMerchandiseItem } from "@/models/MerchandisePurchase";
 import Product from "@/models/Product";
+import SupplierPriceHistory from "@/models/SupplierPriceHistory";
+import { recordPurchasePriceHistory } from "@/lib/supplierPriceHistory";
 import { authMiddleware } from "../../middleware";
 import {
   parseDateWindow,
@@ -125,7 +127,22 @@ async function syncCatalogProducts(
       if (!item.productId) continue;
       await Product.updateOne(
         { _id: item.productId, user: userId, store: storeId },
-        { $set: { buyPrice: item.unitCost } }
+        {
+          $set: {
+            buyPrice: item.unitCost,
+            ...(parseMoney(item.unitCost) > 0
+              ? { lastSupplierPrice: item.unitCost }
+              : {}),
+          },
+        }
+      );
+    }
+  } else {
+    for (const item of items) {
+      if (!item.productId || !(parseMoney(item.unitCost) > 0)) continue;
+      await Product.updateOne(
+        { _id: item.productId, user: userId, store: storeId },
+        { $set: { lastSupplierPrice: item.unitCost } }
       );
     }
   }
@@ -266,6 +283,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    await recordPurchasePriceHistory(purchase);
+
     return NextResponse.json(
       {
         success: true,
@@ -392,6 +411,8 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    await recordPurchasePriceHistory(existing);
+
     return NextResponse.json({
       success: true,
       purchase: existing,
@@ -453,6 +474,12 @@ export async function DELETE(req: NextRequest) {
       }
       await syncCatalogProducts(_id, String(store._id), revertMap, false, []);
     }
+
+    await SupplierPriceHistory.deleteMany({
+      user: String(_id),
+      store: String(store._id),
+      purchaseId: String(deleted._id),
+    });
 
     return NextResponse.json({
       success: true,

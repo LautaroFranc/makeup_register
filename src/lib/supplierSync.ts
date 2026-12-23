@@ -445,6 +445,10 @@ export async function executeInventoryItem(params: {
         quantity: qty,
         unitCost: toMoneyString(unitCost),
         subtotal: toMoneyString(lineSubtotal),
+        supplierSku: cleanSku || undefined,
+        supplierVariantId: cleanVariant || undefined,
+        supplierProductUrl: cleanUrl || undefined,
+        supplierDomain: itemDomain || undefined,
       },
       summaryRecord: {
         _id: String(updated!._id),
@@ -514,6 +518,10 @@ export async function executeInventoryItem(params: {
       quantity: qty,
       unitCost: toMoneyString(unitCost),
       subtotal: toMoneyString(lineSubtotal),
+      supplierSku: cleanSku || undefined,
+      supplierVariantId: cleanVariant || undefined,
+      supplierProductUrl: cleanUrl || undefined,
+      supplierDomain: itemDomain || undefined,
     },
     summaryRecord: {
       _id: String(created._id),

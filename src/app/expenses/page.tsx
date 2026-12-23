@@ -54,6 +54,7 @@ import { PurchaseFormDialog } from "@/components/expenses/PurchaseFormDialog";
 import { OperatingExpenseDialog } from "@/components/expenses/OperatingExpenseDialog";
 import { SupplierRestockTab } from "@/components/expenses/SupplierRestockTab";
 import { ReceiveOrderDialog } from "@/components/expenses/ReceiveOrderDialog";
+import { SupplierPriceHistoryTab } from "@/components/expenses/SupplierPriceHistoryTab";
 
 export default function ExpensesPage() {
   const { toast } = useToast();
@@ -725,7 +726,11 @@ export default function ExpensesPage() {
                 <ShoppingCart className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
                 <span>Pedido Proveedor</span>
               </TabsTrigger>
-              <TabsTrigger value="calculator" className="col-span-2 sm:col-span-1 gap-1.5 text-xs sm:text-sm py-2">
+              <TabsTrigger value="price-history" className="gap-1.5 text-xs sm:text-sm py-2">
+                <DollarSign className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+                <span>Precios Prov.</span>
+              </TabsTrigger>
+              <TabsTrigger value="calculator" className="gap-1.5 text-xs sm:text-sm py-2">
                 <Calculator className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
                 <span>Calculadora</span>
               </TabsTrigger>
@@ -765,6 +770,15 @@ export default function ExpensesPage() {
             <TabsContent value="supplier-order">
               {activeStoreId ? (
                 <SupplierRestockTab storeId={activeStoreId} />
+              ) : null}
+            </TabsContent>
+
+            <TabsContent value="price-history">
+              {activeStoreId ? (
+                <SupplierPriceHistoryTab
+                  storeId={activeStoreId}
+                  catalogProducts={summary?.catalogProducts || []}
+                />
               ) : null}
             </TabsContent>
 
