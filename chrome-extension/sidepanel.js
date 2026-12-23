@@ -99,6 +99,7 @@ async function saveCartDraft() {
 async function clearCartDraft() {
   state.cartItems = [];
   await chrome.storage.local.remove("cartDraft");
+  $("cart-items-list").innerHTML = "";
   $("cart-results").classList.add("hidden");
   updateCartControlsState();
 }
@@ -457,6 +458,7 @@ function buildCartItemCard(item, idx) {
             : ""
         }
       </div>
+      <button type="button" data-idx="${idx}" class="item-remove-btn" title="Eliminar producto de esta lista" style="background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;border-radius:6px;padding:3px 7px;font-size:11px;font-weight:700;flex-shrink:0">✕</button>
     </div>
 
     <div class="field-row">
@@ -807,6 +809,23 @@ function renderCartItems() {
       const pid = el.dataset.pid;
       const pname = el.dataset.name || "Producto";
       if (pid) openPriceHistoryDrawer(pid, pname);
+    });
+  });
+
+  container.querySelectorAll(".item-remove-btn").forEach((el) => {
+    el.addEventListener("click", async () => {
+      const idx = Number(el.dataset.idx);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= state.cartItems.length) return;
+      state.cartItems.splice(idx, 1);
+      if (state.cartItems.length === 0) {
+        await clearCartDraft();
+      } else {
+        renderCartItems();
+        updateCartSummary();
+        updateCartControlsState();
+        await saveCartDraft();
+      }
+      showToast("Producto eliminado de la lista.");
     });
   });
 }
@@ -1218,6 +1237,22 @@ function renderPendingEditorItems() {
         : ""
     }`;
 
+    if (it.action === "skip") {
+      card.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;opacity:0.75">
+          <div style="min-width:0">
+            <div style="font-size:12px;font-weight:600;text-decoration:line-through;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(
+              it.name || "Producto"
+            )}</div>
+            <div style="font-size:10px;color:#b91c1c">Se quitará al guardar cambios</div>
+          </div>
+          <button type="button" data-idx="${idx}" class="btn-secondary ep-undo-btn" style="padding:4px 8px;font-size:11px">Deshacer</button>
+        </div>
+      `;
+      container.appendChild(card);
+      return;
+    }
+
     const catMatch = it.productId
       ? state.catalogOptions.find((p) => p._id === it.productId)
       : null;
@@ -1232,7 +1267,10 @@ function renderPendingEditorItems() {
         ${imgPreview}
         <div style="flex:1;min-width:0">
           <div class="field" style="margin-bottom:4px">
-            <label>Nombre</label>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <label style="margin:0">Nombre</label>
+              <button type="button" data-idx="${idx}" class="ep-remove-btn" title="Quitar producto de este pedido" style="background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:700">✕ Quitar</button>
+            </div>
             <input type="text" data-idx="${idx}" class="ep-name" value="${escapeHtml(
       it.name
     )}" />
@@ -1412,6 +1450,27 @@ function renderPendingEditorItems() {
       const pid = el.dataset.pid;
       const pname = el.dataset.name || "Producto";
       if (pid) openPriceHistoryDrawer(pid, pname);
+    });
+  });
+
+  container.querySelectorAll(".ep-remove-btn").forEach((el) => {
+    el.addEventListener("click", () => {
+      const idx = Number(el.dataset.idx);
+      const target = state.editingPending.items[idx];
+      if (!target) return;
+      target._prevAction = target.action;
+      target.action = "skip";
+      renderPendingEditorItems();
+    });
+  });
+
+  container.querySelectorAll(".ep-undo-btn").forEach((el) => {
+    el.addEventListener("click", () => {
+      const idx = Number(el.dataset.idx);
+      const target = state.editingPending.items[idx];
+      if (!target) return;
+      target.action = target._prevAction || (target.productId ? "restock" : "create");
+      renderPendingEditorItems();
     });
   });
 }
