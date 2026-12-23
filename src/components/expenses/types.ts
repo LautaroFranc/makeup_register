@@ -21,11 +21,26 @@ export interface MerchandisePurchaseItem {
   quantity: number;
   unitCost: string;
   subtotal: string;
+  pendingAction?: "restock" | "create";
+  sellPrice?: string;
+  marginPercentage?: number;
+  category?: string;
+  brand?: string;
+  description?: string;
+  imageUrl?: string;
+  supplierSku?: string;
+  supplierVariantId?: string;
+  supplierProductUrl?: string;
+  supplierDomain?: string;
+  published?: boolean;
+  updateBuyPrice?: boolean;
 }
 
 export interface MerchandisePurchaseRecord {
   _id: string;
   purchaseDate: string;
+  receivedAt?: string | null;
+  status?: "pendiente" | "recibido";
   supplier: string;
   items: MerchandisePurchaseItem[];
   merchandiseSubtotal: string;
@@ -140,6 +155,8 @@ export interface ExpensesSummaryResponse {
     fixedCosts: number;
     totalAllExpenses: number;
     cashflowBalance: number;
+    pendingPurchasesCount?: number;
+    pendingPurchasesAmount?: number;
   };
   charts: {
     timeline: TimelinePoint[];

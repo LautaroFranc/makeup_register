@@ -62,10 +62,18 @@
 
       <!-- TAB 1: CARRITO -> APP (Fase 2) -->
       <section id="tab-cart-sync" class="tab-content active">
+        <div id="pending-orders-card" class="card hidden" style="border-color:#fcd34d;background:#fffbeb">
+          <div class="header-top" style="margin-bottom:4px">
+            <h2 style="margin:0;color:#92400e">Pendientes de Llegada (<span id="pending-orders-count">0</span>)</h2>
+            <button id="refresh-pending-btn" class="btn-secondary" style="padding:4px 8px;font-size:11px">↻</button>
+          </div>
+          <p class="hint" style="margin-bottom:6px">Todavía no sumaron stock. Dale OK cuando llegue el paquete.</p>
+          <div id="pending-orders-list" class="items-stack"></div>
+        </div>
+
         <div class="card">
           <p class="hint">
-            Abrí el carrito en la web de tu proveedor y leelo en 1 clic para
-            reponer stock, crear productos nuevos y registrar el gasto.
+            Abrí el carrito en la web de tu proveedor y leelo en 1 clic. Por defecto se guarda como <strong>pendiente de llegada</strong> hasta que recibas la mercadería.
           </p>
           <button id="read-cart-btn" class="btn-primary full">
             Leer Carrito de esta Pestaña
@@ -110,8 +118,12 @@
 
           <div class="card summary-bar">
             <div id="cart-summary-text" class="summary-text">0 ítems</div>
+            <label class="checkbox-inline" style="margin-bottom:8px">
+              <input type="checkbox" id="commit-immediate-chk" />
+              Ya llegó el pedido (sumar stock ahora)
+            </label>
             <button id="commit-cart-btn" class="btn-success full">
-              Confirmar y Sincronizar Todo
+              Confirmar como Pendiente de Llegada
             </button>
           </div>
         </div>
@@ -202,8 +214,12 @@
               <input id="cap-margin" type="number" min="0" value="80" />
             </div>
           </div>
+          <label class="checkbox-inline" style="margin-bottom:8px">
+            <input type="checkbox" id="cap-immediate-chk" />
+            Ya llegó (subir stock / crear producto ahora)
+          </label>
           <button id="save-captured-btn" class="btn-success full">
-            Guardar en Mi Sistema
+            Guardar como Pendiente de Llegada
           </button>
         </div>
 

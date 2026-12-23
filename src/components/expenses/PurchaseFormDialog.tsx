@@ -391,6 +391,7 @@ export function PurchaseFormDialog({
           },
           body: JSON.stringify({
             storeId,
+            mode: updateStock ? "immediate" : "pending",
             purchaseDate,
             supplierName: supplier || "Proveedor",
             items: commitItems,
@@ -414,8 +415,12 @@ export function PurchaseFormDialog({
         }
 
         toast({
-          title: "Compra + Alta completada",
-          description: `Se crearon ${data.summary?.createdCount || 0} producto(s) nuevos y se registró la compra.`,
+          title: updateStock
+            ? "Compra + Alta completada"
+            : "Guardado como pendiente de llegada",
+          description: updateStock
+            ? `Se crearon ${data.summary?.createdCount || 0} producto(s) nuevos y se registró la compra.`
+            : "No se modificó el stock todavía. Podés darle OK cuando llegue el pedido.",
         });
         onSaved();
         onOpenChange(false);
@@ -834,7 +839,7 @@ export function PurchaseFormDialog({
                 className="h-4 w-4 rounded border-gray-300 text-blue-600"
               />
               <span className="text-xs font-medium text-gray-800">
-                Sumar cantidades compradas al stock actual del catálogo
+                Ya llegó el pedido: sumar stock (y crear productos nuevos) ahora mismo
               </span>
             </label>
             <label className="flex items-center gap-2 cursor-pointer">

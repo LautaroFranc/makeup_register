@@ -114,11 +114,17 @@ export async function GET(req: NextRequest) {
         .lean(),
     ]);
 
-    // Filter to selected period
+    // Filter to selected period (pending arrivals don't impact received margins/cashflow until confirmed)
     const periodSales = (allSales as any[]).filter((s) =>
       isInWindow(s.createdAt, from, to)
     );
-    const periodPurchases = (allPurchases as any[]).filter((p) =>
+    const receivedPurchasesAll = (allPurchases as any[]).filter(
+      (p) => p.status !== "pendiente"
+    );
+    const pendingPurchasesAll = (allPurchases as any[]).filter(
+      (p) => p.status === "pendiente"
+    );
+    const periodPurchases = receivedPurchasesAll.filter((p) =>
       isInWindow(p.purchaseDate, from, to)
     );
     const periodOperating = (allOperating as any[]).filter((e) =>
@@ -338,7 +344,7 @@ export async function GET(req: NextRequest) {
       return entry;
     };
 
-    for (const purchase of allPurchases as any[]) {
+    for (const purchase of receivedPurchasesAll) {
       const pTime = new Date(purchase.purchaseDate).getTime();
       const inPeriod = isInWindow(purchase.purchaseDate, from, to);
       const seenKeysInPurchase = new Set<string>();
@@ -499,6 +505,13 @@ export async function GET(req: NextRequest) {
         fixedCosts: round2(fixedCosts),
         totalAllExpenses: round2(totalAllExpenses),
         cashflowBalance: round2(cashflowBalance),
+        pendingPurchasesCount: pendingPurchasesAll.length,
+        pendingPurchasesAmount: round2(
+          pendingPurchasesAll.reduce(
+            (sum, p) => sum + parseMoney(p.totalCost),
+            0
+          )
+        ),
       },
       charts: {
         timeline,

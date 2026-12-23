@@ -50,6 +50,7 @@ interface PurchaseHistoryTabProps {
   operatingExpenses: BusinessExpenseRecord[];
   onNewPurchase: () => void;
   onEditPurchase: (purchase: MerchandisePurchaseRecord) => void;
+  onConfirmReceivePurchase: (purchase: MerchandisePurchaseRecord) => void;
   onDeletePurchase: (purchase: MerchandisePurchaseRecord, revertStock: boolean) => Promise<void>;
   onNewOperatingExpense: () => void;
   onDeleteOperatingExpense: (id: string) => Promise<void>;
@@ -71,6 +72,7 @@ export function PurchaseHistoryTab({
   operatingExpenses,
   onNewPurchase,
   onEditPurchase,
+  onConfirmReceivePurchase,
   onDeletePurchase,
   onNewOperatingExpense,
   onDeleteOperatingExpense,
@@ -238,14 +240,21 @@ export function PurchaseHistoryTab({
                           <p className="text-sm font-bold text-gray-900">
                             {formatToARS(parseFloat(p.totalCost) || 0)}
                           </p>
-                          {p.stockUpdated && (
+                          {p.status === "pendiente" ? (
+                            <Badge
+                              variant="outline"
+                              className="mt-0.5 bg-amber-50 border-amber-300 text-amber-800 text-[10px]"
+                            >
+                              Pendiente de llegada
+                            </Badge>
+                          ) : p.stockUpdated ? (
                             <Badge
                               variant="secondary"
                               className="mt-0.5 bg-emerald-50 text-emerald-700 text-[10px]"
                             >
                               Sumado al stock
                             </Badge>
-                          )}
+                          ) : null}
                         </div>
                       </div>
 
@@ -284,7 +293,17 @@ export function PurchaseHistoryTab({
                         <p className="text-xs italic text-gray-500">{p.notes}</p>
                       )}
 
-                      <div className="flex justify-end gap-2 border-t pt-2">
+                      <div className="flex flex-wrap justify-end gap-2 border-t pt-2">
+                        {p.status === "pendiente" && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="h-8 gap-1 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                            onClick={() => onConfirmReceivePurchase(p)}
+                          >
+                            Confirmar llegada (OK)
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="outline"
@@ -343,14 +362,21 @@ export function PurchaseHistoryTab({
                             <p className="text-xs text-gray-500">
                               {p.supplier || "Sin proveedor"}
                             </p>
-                            {p.stockUpdated && (
+                            {p.status === "pendiente" ? (
+                              <Badge
+                                variant="outline"
+                                className="mt-1 bg-amber-50 border-amber-300 text-amber-800 text-[10px]"
+                              >
+                                Pendiente de llegada
+                              </Badge>
+                            ) : p.stockUpdated ? (
                               <Badge
                                 variant="secondary"
                                 className="mt-1 bg-emerald-50 text-emerald-700 text-[10px]"
                               >
                                 Sumado al stock
                               </Badge>
-                            )}
+                            ) : null}
                           </TableCell>
 
                           <TableCell className="align-top">
@@ -401,7 +427,17 @@ export function PurchaseHistoryTab({
                           </TableCell>
 
                           <TableCell className="align-top text-right">
-                            <div className="flex justify-end gap-1">
+                            <div className="flex justify-end items-center gap-1">
+                              {p.status === "pendiente" && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  onClick={() => onConfirmReceivePurchase(p)}
+                                  className="h-8 px-2.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                                >
+                                  Dar OK
+                                </Button>
+                              )}
                               <Button
                                 type="button"
                                 variant="ghost"

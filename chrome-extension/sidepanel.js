@@ -14,6 +14,7 @@ const state = {
   catalogOptions: [],
   cartItems: [],
   restockSuggestions: [],
+  pendingPurchases: [],
   capturedProduct: null,
   domainSelectors: {},
   cartCategoryFilter: "all",
@@ -167,6 +168,7 @@ $("toggle-settings-btn").addEventListener("click", () => {
 $("store-select").addEventListener("change", async (e) => {
   state.storeId = e.target.value;
   await saveStorage();
+  fetchPendingPurchases();
   showToast("Tienda actualizada.");
 });
 
@@ -193,6 +195,7 @@ $("login-btn").addEventListener("click", async () => {
     state.userName = data.user?.name || email;
     await saveStorage();
     await loadStores();
+    await fetchPendingPurchases();
     updateConnectionUI();
     $("settings-panel").classList.add("hidden");
     showToast("Sesión iniciada correctamente.");
@@ -597,13 +600,113 @@ $("read-cart-btn").addEventListener("click", async () => {
   }
 });
 
+$("commit-immediate-chk").addEventListener("change", (e) => {
+  $("commit-cart-btn").textContent = e.target.checked
+    ? "Confirmar y Subir Stock Ahora"
+    : "Confirmar como Pendiente de Llegada";
+});
+
+$("cap-immediate-chk").addEventListener("change", (e) => {
+  $("save-captured-btn").textContent = e.target.checked
+    ? "Guardar y Subir Stock Ahora"
+    : "Guardar como Pendiente de Llegada";
+});
+
+async function fetchPendingPurchases() {
+  if (!state.token) return;
+  try {
+    const qs = state.storeId ? `?storeId=${encodeURIComponent(state.storeId)}` : "";
+    const data = await apiFetch(`/api/supplier-sync/receive${qs}`);
+    state.pendingPurchases = data.purchases || [];
+    renderPendingPurchases();
+  } catch (err) {
+    console.warn("Error cargando pendientes:", err);
+  }
+}
+
+function renderPendingPurchases() {
+  const card = $("pending-orders-card");
+  const list = $("pending-orders-list");
+  const countEl = $("pending-orders-count");
+  if (!card || !list) return;
+
+  countEl.textContent = String(state.pendingPurchases.length);
+  if (!state.pendingPurchases.length) {
+    card.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+
+  card.classList.remove("hidden");
+  list.innerHTML = "";
+
+  state.pendingPurchases.forEach((p) => {
+    const row = document.createElement("div");
+    row.className = "item-card";
+    row.style.padding = "8px";
+    const totalUnits = (p.items || []).reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+    const createCount = (p.items || []).filter((it) => it.pendingAction === "create").length;
+    const restockCount = (p.items || []).length - createCount;
+
+    row.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <div style="min-width:0">
+          <div class="item-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(
+            p.supplier || "Proveedor"
+          )}</div>
+          <div style="font-size:11px;color:#64748b">${totalUnits} u. (${restockCount} rep. · ${createCount} nuevos) · $${escapeHtml(
+      p.totalCost || "0"
+    )}</div>
+        </div>
+        <button type="button" class="btn-success pending-ok-btn" data-id="${escapeHtml(
+          p._id
+        )}" style="padding:5px 9px;font-size:11px;flex-shrink:0">
+          Dar OK
+        </button>
+      </div>
+    `;
+    list.appendChild(row);
+  });
+
+  list.querySelectorAll(".pending-ok-btn").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      const id = e.target.dataset.id;
+      try {
+        e.target.disabled = true;
+        e.target.textContent = "Aplicando...";
+        const res = await apiFetch("/api/supplier-sync/receive", {
+          method: "POST",
+          body: JSON.stringify({
+            purchaseId: id,
+            storeId: state.storeId,
+          }),
+        });
+        showToast(
+          `¡Llegada confirmada! ${res.summary.restockedCount} repuestos y ${res.summary.createdCount} nuevos en stock.`
+        );
+        state.restockSuggestions = [];
+        await fetchPendingPurchases();
+      } catch (err) {
+        showToast(err.message, "error");
+        e.target.disabled = false;
+        e.target.textContent = "Dar OK";
+      }
+    });
+  });
+}
+
+$("refresh-pending-btn").addEventListener("click", fetchPendingPurchases);
+
 $("commit-cart-btn").addEventListener("click", async () => {
   if (!state.cartItems.length) return;
+
+  const immediate = $("commit-immediate-chk")?.checked ?? false;
 
   try {
     $("commit-cart-btn").disabled = true;
     const payload = {
       storeId: state.storeId,
+      mode: immediate ? "immediate" : "pending",
       supplierName: $("sync-supplier").value.trim() || "Proveedor",
       supplierDomain: $("sync-supplier").value.trim(),
       purchaseDate: $("sync-date").value || todayISO(),
@@ -633,12 +736,21 @@ $("commit-cart-btn").addEventListener("click", async () => {
       body: JSON.stringify(payload),
     });
 
-    showToast(
-      `¡Listo! ${res.summary.restockedCount} repuestos, ${res.summary.createdCount} creados.`
-    );
+    if (res.mode === "pending") {
+      showToast(
+        `Guardado como pendiente (${res.summary.pendingRestockCount} rep. · ${res.summary.pendingCreateCount} nuevos). Todavía no suma stock.`
+      );
+    } else {
+      showToast(
+        `¡Listo! ${res.summary.restockedCount} repuestos, ${res.summary.createdCount} creados.`
+      );
+    }
     $("cart-results").classList.add("hidden");
+    $("commit-immediate-chk").checked = false;
+    $("commit-cart-btn").textContent = "Confirmar como Pendiente de Llegada";
     state.cartItems = [];
     state.restockSuggestions = []; // invalidar cache de reposición
+    await fetchPendingPurchases();
   } catch (err) {
     showToast(err.message, "error");
   } finally {
@@ -1003,12 +1115,15 @@ $("save-captured-btn").addEventListener("click", async () => {
   const cost = Math.max(0, parseFloat($("cap-cost").value) || 0);
   const margin = Math.max(0, parseFloat($("cap-margin").value) || 0);
 
+  const immediate = $("cap-immediate-chk")?.checked ?? false;
+
   try {
     $("save-captured-btn").disabled = true;
-    await apiFetch("/api/supplier-sync/commit", {
+    const res = await apiFetch("/api/supplier-sync/commit", {
       method: "POST",
       body: JSON.stringify({
         storeId: state.storeId,
+        mode: immediate ? "immediate" : "pending",
         supplierName: state.capturedProduct.domain,
         supplierDomain: state.capturedProduct.domain,
         items: [
@@ -1032,9 +1147,16 @@ $("save-captured-btn").addEventListener("click", async () => {
       }),
     });
 
-    showToast("Producto guardado y sincronizado en tu sistema.");
+    showToast(
+      res.mode === "pending"
+        ? "Guardado como pendiente de llegada (sin modificar stock todavía)."
+        : "Producto guardado y sincronizado en tu sistema."
+    );
     $("captured-card").classList.add("hidden");
+    $("cap-immediate-chk").checked = false;
+    $("save-captured-btn").textContent = "Guardar como Pendiente de Llegada";
     state.capturedProduct = null;
+    await fetchPendingPurchases();
   } catch (err) {
     showToast(err.message, "error");
   } finally {
@@ -1082,5 +1204,6 @@ function escapeHtml(str) {
   updateConnectionUI();
   if (state.token) {
     await loadStores();
+    await fetchPendingPurchases();
   }
 })();

@@ -1,5 +1,7 @@
 import mongoose, { Schema, Document, Model } from "mongoose";
 
+export type PurchaseStatus = "pendiente" | "recibido";
+
 export interface IMerchandiseItem {
   productId?: string;
   productName: string;
@@ -7,6 +9,20 @@ export interface IMerchandiseItem {
   quantity: number;
   unitCost: string;
   subtotal: string;
+  // Campos usados mientras la compra está "pendiente" de recepción física
+  pendingAction?: "restock" | "create";
+  sellPrice?: string;
+  marginPercentage?: number;
+  category?: string;
+  brand?: string;
+  description?: string;
+  imageUrl?: string;
+  supplierSku?: string;
+  supplierVariantId?: string;
+  supplierProductUrl?: string;
+  supplierDomain?: string;
+  published?: boolean;
+  updateBuyPrice?: boolean;
 }
 
 export interface IMerchandisePurchase extends Document {
@@ -14,6 +30,8 @@ export interface IMerchandisePurchase extends Document {
   user: mongoose.Types.ObjectId | string;
   store: mongoose.Types.ObjectId | string;
   purchaseDate: Date;
+  receivedAt?: Date | null;
+  status: PurchaseStatus;
   supplier: string;
   items: IMerchandiseItem[];
   merchandiseSubtotal: string;
@@ -57,6 +75,54 @@ const MerchandiseItemSchema = new Schema<IMerchandiseItem>(
       type: String,
       required: true,
     },
+    pendingAction: {
+      type: String,
+      enum: ["restock", "create"],
+    },
+    sellPrice: {
+      type: String,
+    },
+    marginPercentage: {
+      type: Number,
+    },
+    category: {
+      type: String,
+      trim: true,
+    },
+    brand: {
+      type: String,
+      trim: true,
+    },
+    description: {
+      type: String,
+      trim: true,
+    },
+    imageUrl: {
+      type: String,
+      trim: true,
+    },
+    supplierSku: {
+      type: String,
+      trim: true,
+    },
+    supplierVariantId: {
+      type: String,
+      trim: true,
+    },
+    supplierProductUrl: {
+      type: String,
+      trim: true,
+    },
+    supplierDomain: {
+      type: String,
+      trim: true,
+    },
+    published: {
+      type: Boolean,
+    },
+    updateBuyPrice: {
+      type: Boolean,
+    },
   },
   { _id: false }
 );
@@ -77,6 +143,15 @@ const MerchandisePurchaseSchema: Schema<IMerchandisePurchase> = new Schema(
       type: Date,
       required: true,
       default: Date.now,
+    },
+    receivedAt: {
+      type: Date,
+      default: null,
+    },
+    status: {
+      type: String,
+      enum: ["pendiente", "recibido"],
+      default: "recibido",
     },
     supplier: {
       type: String,
@@ -131,6 +206,7 @@ const MerchandisePurchaseSchema: Schema<IMerchandisePurchase> = new Schema(
 );
 
 MerchandisePurchaseSchema.index({ user: 1, store: 1, purchaseDate: -1 });
+MerchandisePurchaseSchema.index({ user: 1, store: 1, status: 1, purchaseDate: -1 });
 MerchandisePurchaseSchema.index({ user: 1, store: 1, "items.productId": 1 });
 
 const MerchandisePurchase: Model<IMerchandisePurchase> =

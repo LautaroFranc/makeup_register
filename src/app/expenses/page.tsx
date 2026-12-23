@@ -36,8 +36,10 @@ import {
   Loader2,
   Store as StoreIcon,
   ShoppingCart,
+  Clock,
+  PackageCheck,
 } from "lucide-react";
-import { formatToARS } from "@/lib/utils";
+import { formatDate, formatToARS } from "@/lib/utils";
 import {
   BusinessExpenseRecord,
   ExpensesSummaryResponse,
@@ -51,6 +53,7 @@ import { MarginCalculatorCard } from "@/components/expenses/MarginCalculatorCard
 import { PurchaseFormDialog } from "@/components/expenses/PurchaseFormDialog";
 import { OperatingExpenseDialog } from "@/components/expenses/OperatingExpenseDialog";
 import { SupplierRestockTab } from "@/components/expenses/SupplierRestockTab";
+import { ReceiveOrderDialog } from "@/components/expenses/ReceiveOrderDialog";
 
 export default function ExpensesPage() {
   const { toast } = useToast();
@@ -64,12 +67,17 @@ export default function ExpensesPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [summary, setSummary] = useState<ExpensesSummaryResponse | null>(null);
   const [purchases, setPurchases] = useState<MerchandisePurchaseRecord[]>([]);
+  const [pendingPurchases, setPendingPurchases] = useState<
+    MerchandisePurchaseRecord[]
+  >([]);
   const [operatingExpenses, setOperatingExpenses] = useState<
     BusinessExpenseRecord[]
   >([]);
 
   const [purchaseModalOpen, setPurchaseModalOpen] = useState(false);
   const [editingPurchase, setEditingPurchase] =
+    useState<MerchandisePurchaseRecord | null>(null);
+  const [receivingPurchase, setReceivingPurchase] =
     useState<MerchandisePurchaseRecord | null>(null);
   const [operatingModalOpen, setOperatingModalOpen] = useState(false);
 
@@ -115,16 +123,24 @@ export default function ExpensesPage() {
       const qs = params.toString();
       const headers = { Authorization: `Bearer ${token}` };
 
-      const [sumRes, purRes, opRes] = await Promise.all([
+      const pendingQs = selectedStoreId
+        ? `storeId=${encodeURIComponent(selectedStoreId)}`
+        : "";
+
+      const [sumRes, purRes, opRes, recRes] = await Promise.all([
         fetch(`/api/expenses/summary?${qs}`, { headers }),
         fetch(`/api/expenses/purchases?${qs}`, { headers }),
         fetch(`/api/expenses/operating?${qs}`, { headers }),
+        fetch(`/api/supplier-sync/receive${pendingQs ? `?${pendingQs}` : ""}`, {
+          headers,
+        }),
       ]);
 
-      const [sumData, purData, opData] = await Promise.all([
+      const [sumData, purData, opData, recData] = await Promise.all([
         sumRes.json(),
         purRes.json(),
         opRes.json(),
+        recRes.json(),
       ]);
 
       if (!sumRes.ok || !sumData.success) {
@@ -141,6 +157,7 @@ export default function ExpensesPage() {
         setSelectedStoreId(sumData.store._id);
       }
       setPurchases(purData.success ? purData.purchases || [] : []);
+      setPendingPurchases(recData.success ? recData.purchases || [] : []);
       setOperatingExpenses(opData.success ? opData.expenses || [] : []);
     } catch {
       toast({
@@ -618,6 +635,77 @@ export default function ExpensesPage() {
             </Card>
           </div>
 
+          {/* Pedidos pendientes de llegada (sin subir stock todavía) */}
+          {pendingPurchases.length > 0 && (
+            <Card className="border-amber-300 bg-amber-50/70">
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-2 text-base text-amber-950">
+                  <Clock className="h-4 w-4 text-amber-600" />
+                  Pedidos Pendientes de Llegada ({pendingPurchases.length})
+                </CardTitle>
+                <CardDescription className="text-amber-900/80">
+                  Todavía no sumaron stock ni crearon productos nuevos. Cuando
+                  llegue el paquete, tocá <strong>Dar OK / Recibir</strong> para
+                  controlar cantidades y aplicar los cambios.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5">
+                {pendingPurchases.map((p) => {
+                  const createCount = p.items.filter(
+                    (it) => it.pendingAction === "create"
+                  ).length;
+                  const restockCount = p.items.length - createCount;
+                  const totalUnits = p.items.reduce(
+                    (sum, it) => sum + (Number(it.quantity) || 0),
+                    0
+                  );
+
+                  return (
+                    <div
+                      key={p._id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-lg border border-amber-200 bg-white p-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-sm text-gray-900">
+                            {p.supplier || "Proveedor"}
+                          </span>
+                          <Badge variant="outline" className="text-[11px]">
+                            {formatDate(p.purchaseDate)}
+                          </Badge>
+                          <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100 text-[11px]">
+                            {totalUnits} u. ({restockCount} rep. · {createCount}{" "}
+                            nuevos)
+                          </Badge>
+                        </div>
+                        <p className="text-xs text-gray-500 truncate">
+                          {p.items
+                            .map((it) => `${it.quantity}× ${it.productName}`)
+                            .join(", ")}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                        <span className="text-sm font-bold text-gray-900">
+                          {formatToARS(parseFloat(p.totalCost) || 0)}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => setReceivingPurchase(p)}
+                          className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                        >
+                          <PackageCheck className="h-4 w-4" />
+                          Dar OK / Recibir
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
+
           {/* Pestañas principales */}
           <Tabs defaultValue="charts" className="space-y-4">
             <TabsList className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto h-auto gap-1 bg-white border p-1">
@@ -663,6 +751,7 @@ export default function ExpensesPage() {
                   setEditingPurchase(p);
                   setPurchaseModalOpen(true);
                 }}
+                onConfirmReceivePurchase={(p) => setReceivingPurchase(p)}
                 onDeletePurchase={handleDeletePurchase}
                 onNewOperatingExpense={() => setOperatingModalOpen(true)}
                 onDeleteOperatingExpense={handleDeleteOperatingExpense}
@@ -706,6 +795,14 @@ export default function ExpensesPage() {
         onOpenChange={setOperatingModalOpen}
         storeId={activeStoreId}
         onSaved={loadAll}
+      />
+
+      <ReceiveOrderDialog
+        open={Boolean(receivingPurchase)}
+        onOpenChange={(open) => !open && setReceivingPurchase(null)}
+        storeId={activeStoreId}
+        purchase={receivingPurchase}
+        onConfirmed={loadAll}
       />
     </div>
   );

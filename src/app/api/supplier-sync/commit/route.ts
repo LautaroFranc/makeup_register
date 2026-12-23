@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import mongoose from "mongoose";
-import slugify from "slugify";
 import connectDB from "@/config/db";
 import Product from "@/models/Product";
-import Category from "@/models/Category";
 import MerchandisePurchase, { IMerchandiseItem } from "@/models/MerchandisePurchase";
 import FutureProduct from "@/models/FutureProduct";
 import { authMiddleware } from "../../middleware";
@@ -15,21 +13,18 @@ import {
 } from "@/lib/expensesHelpers";
 import {
   canonicalizeProductUrl,
+  executeInventoryItem,
   extractDomain,
-  generateNextProductCode,
-  uploadRemoteImageToCloudinary,
 } from "@/lib/supplierSync";
-import { generateArgentineBarcode } from "@/lib/barcodeUtils";
 
 connectDB();
 
 interface CommitItemInput {
   action: "restock" | "create" | "future" | "skip";
-  productId?: string; // required when action === "restock"
+  productId?: string;
   name: string;
   quantity: number;
   unitCost: number;
-  // For new products (action === "create") or updating sellPrice
   sellPrice?: number;
   marginPercentage?: number;
   category?: string;
@@ -37,50 +32,20 @@ interface CommitItemInput {
   description?: string;
   imageUrl?: string;
   published?: boolean;
-  // Supplier mapping fields
   sku?: string;
   variantId?: string;
   productUrl?: string;
   supplierDomain?: string;
-  // Options on restock
   updateBuyPrice?: boolean;
-}
-
-/** Ensures a category exists in the user's store when creating new products. */
-async function ensureCategoryName(
-  userId: string,
-  storeId: string,
-  requestedName?: string
-): Promise<string> {
-  const clean = (requestedName || "").trim() || "General";
-  const existing = await Category.findOne({
-    user: userId,
-    store: storeId,
-    name: { $regex: new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") },
-  }).select("name");
-
-  if (existing) return existing.name;
-
-  const created = await Category.create({
-    name: clean,
-    description: "",
-    color: "#3B82F6",
-    icon: "📦",
-    user: userId,
-    store: storeId,
-    isActive: true,
-  });
-
-  return created.name;
 }
 
 /**
  * POST /api/supplier-sync/commit
- * Atomically executes a supplier cart sync or mixed purchase:
- * - Restocks matched catalog products and saves their supplier mapping
- * - Creates new catalog products (uploading external images to Cloudinary + generating code & EAN-13)
- * - Optionally saves selected items into FutureProduct
- * - Records the complete MerchandisePurchase expense in /expenses
+ * Supports two modes:
+ * - "pending" (default): saves the order in MerchandisePurchase with status="pendiente"
+ *   WITHOUT incrementing stock or creating new products yet. Once the physical order
+ *   arrives, POST /api/supplier-sync/receive applies stock & product creation.
+ * - "immediate": executes restock / product creation immediately.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -107,6 +72,9 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+
+    const mode: "pending" | "immediate" =
+      body?.mode === "immediate" ? "immediate" : "pending";
 
     const supplierDomain = extractDomain(body?.supplierDomain);
     const supplierName = (body?.supplierName || supplierDomain || "Proveedor").trim();
@@ -136,9 +104,10 @@ export async function POST(req: NextRequest) {
       const qty = Math.max(1, Math.floor(Number(item.quantity) || 1));
       const unitCost = parseMoney(item.unitCost);
       const cleanUrl = canonicalizeProductUrl(item.productUrl);
-      const itemDomain = extractDomain(cleanUrl) || extractDomain(item.supplierDomain) || supplierDomain;
-      const cleanSku = (item.sku || "").trim();
-      const cleanVariant = (item.variantId || "").trim();
+      const itemDomain =
+        extractDomain(cleanUrl) ||
+        extractDomain(item.supplierDomain) ||
+        supplierDomain;
 
       if (item.action === "future") {
         const marginPct = Number.isFinite(Number(item.marginPercentage))
@@ -171,165 +140,141 @@ export async function POST(req: NextRequest) {
         continue;
       }
 
-      if (item.action === "restock") {
-        if (!item.productId || !mongoose.isValidObjectId(item.productId)) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: `El producto "${item.name}" no tiene un ID válido del catálogo para reponer.`,
-            },
-            { status: 400 }
-          );
+      if (mode === "pending") {
+        if (item.action === "restock") {
+          if (!item.productId || !mongoose.isValidObjectId(item.productId)) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: `El producto "${item.name}" no tiene un ID válido del catálogo para reponer.`,
+              },
+              { status: 400 }
+            );
+          }
+
+          const existing = await Product.findOne({
+            _id: item.productId,
+            user: _id,
+            store: storeId,
+          }).select("_id name code");
+
+          if (!existing) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: `No encontré "${item.name}" en tu tienda.`,
+              },
+              { status: 404 }
+            );
+          }
+
+          const lineSubtotal = qty * unitCost;
+          merchandiseSubtotal += lineSubtotal;
+
+          purchaseItems.push({
+            productId: String(existing._id),
+            productName: existing.name,
+            productCode: existing.code || "",
+            quantity: qty,
+            unitCost: toMoneyString(unitCost),
+            subtotal: toMoneyString(lineSubtotal),
+            pendingAction: "restock",
+            sellPrice:
+              item.sellPrice !== undefined && parseMoney(item.sellPrice) > 0
+                ? toMoneyString(item.sellPrice)
+                : undefined,
+            supplierSku: (item.sku || "").trim(),
+            supplierVariantId: (item.variantId || "").trim(),
+            supplierProductUrl: cleanUrl,
+            supplierDomain: itemDomain,
+            updateBuyPrice:
+              item.updateBuyPrice !== undefined
+                ? Boolean(item.updateBuyPrice)
+                : defaultUpdateBuyPrice,
+          });
+        } else if (item.action === "create") {
+          const productName = (item.name || "").trim();
+          if (!productName) {
+            return NextResponse.json(
+              { success: false, error: "Cada producto nuevo debe tener nombre." },
+              { status: 400 }
+            );
+          }
+
+          const marginPct = Number.isFinite(Number(item.marginPercentage))
+            ? Math.max(0, Number(item.marginPercentage))
+            : 80;
+          const computedSellPrice =
+            item.sellPrice !== undefined && parseMoney(item.sellPrice) > 0
+              ? parseMoney(item.sellPrice)
+              : round2(unitCost * (1 + marginPct / 100));
+
+          const lineSubtotal = qty * unitCost;
+          merchandiseSubtotal += lineSubtotal;
+
+          purchaseItems.push({
+            productName,
+            productCode: (item.sku || "").trim(),
+            quantity: qty,
+            unitCost: toMoneyString(unitCost),
+            subtotal: toMoneyString(lineSubtotal),
+            pendingAction: "create",
+            sellPrice: toMoneyString(computedSellPrice),
+            marginPercentage: marginPct,
+            category: (item.category || "General").trim() || "General",
+            brand: (item.brand || "").trim(),
+            description: (item.description || "").trim(),
+            imageUrl: (item.imageUrl || "").trim(),
+            supplierSku: (item.sku || "").trim(),
+            supplierVariantId: (item.variantId || "").trim(),
+            supplierProductUrl: cleanUrl,
+            supplierDomain: itemDomain,
+            published: item.published ?? true,
+          });
         }
-
-        const existing = await Product.findOne({
-          _id: item.productId,
-          user: _id,
-          store: storeId,
-        });
-
-        if (!existing) {
-          return NextResponse.json(
-            {
-              success: false,
-              error: `No encontré "${item.name}" en tu tienda para reponer.`,
-            },
-            { status: 404 }
-          );
-        }
-
-        const updateSet: Record<string, unknown> = {
-          lastSupplierPrice: toMoneyString(unitCost),
-        };
-
-        const shouldUpdateBuyPrice =
-          item.updateBuyPrice !== undefined
-            ? Boolean(item.updateBuyPrice)
-            : defaultUpdateBuyPrice;
-        if (shouldUpdateBuyPrice && unitCost > 0) {
-          updateSet.buyPrice = toMoneyString(unitCost);
-        }
-
-        if (item.sellPrice !== undefined && parseMoney(item.sellPrice) > 0) {
-          updateSet.sellPrice = toMoneyString(item.sellPrice);
-        }
-
-        if (supplierName) updateSet.supplierName = supplierName;
-        if (itemDomain) updateSet.supplierDomain = itemDomain;
-        if (cleanUrl) updateSet.supplierProductUrl = cleanUrl;
-        if (cleanSku) updateSet.supplierSku = cleanSku;
-        if (cleanVariant) updateSet.supplierVariantId = cleanVariant;
-
-        const updated = await Product.findOneAndUpdate(
-          { _id: existing._id, user: _id, store: storeId },
-          {
-            $inc: { stock: qty },
-            $set: updateSet,
-          },
-          { new: true }
-        ).select("_id name code stock buyPrice sellPrice");
-
-        const lineSubtotal = qty * unitCost;
-        merchandiseSubtotal += lineSubtotal;
-
-        purchaseItems.push({
-          productId: String(updated!._id),
-          productName: updated!.name,
-          productCode: updated!.code || "",
-          quantity: qty,
-          unitCost: toMoneyString(unitCost),
-          subtotal: toMoneyString(lineSubtotal),
-        });
-
-        restockedProducts.push({
-          _id: String(updated!._id),
-          name: updated!.name,
-          code: updated!.code,
-          addedQty: qty,
-          newStock: updated!.stock,
-        });
         continue;
       }
 
-      if (item.action === "create") {
-        const productName = (item.name || "").trim();
-        if (!productName) {
-          return NextResponse.json(
-            { success: false, error: "Cada producto nuevo debe tener nombre." },
-            { status: 400 }
-          );
-        }
-
-        const categoryName = await ensureCategoryName(_id, storeId, item.category);
-        const marginPct = Number.isFinite(Number(item.marginPercentage))
-          ? Math.max(0, Number(item.marginPercentage))
-          : 80;
-
-        const computedSellPrice =
-          item.sellPrice !== undefined && parseMoney(item.sellPrice) > 0
-            ? parseMoney(item.sellPrice)
-            : round2(unitCost * (1 + marginPct / 100));
-
-        const uploadedImage = await uploadRemoteImageToCloudinary(item.imageUrl);
-        const code = await generateNextProductCode();
-        const barcode = generateArgentineBarcode("EAN13");
-        const brand = (item.brand || "").trim();
-
-        const created = await Product.create({
-          name: productName,
-          description: (item.description || "").trim(),
-          brand,
-          brandSlug: brand ? slugify(brand, { lower: true, strict: true }) : "",
-          category: categoryName,
-          buyPrice: toMoneyString(unitCost),
-          sellPrice: toMoneyString(computedSellPrice),
-          wholesalePrice: toMoneyString(computedSellPrice),
-          discountedPrice: toMoneyString(computedSellPrice),
-          stock: qty,
-          code,
-          barcode,
-          image: uploadedImage || undefined,
-          images: uploadedImage ? [uploadedImage] : [],
-          attributes: {},
-          sections: [],
-          user: _id,
-          store: storeId,
-          published: item.published ?? true,
-          supplierName,
-          supplierDomain: itemDomain,
-          supplierProductUrl: cleanUrl,
-          supplierSku: cleanSku,
-          supplierVariantId: cleanVariant,
-          lastSupplierPrice: toMoneyString(unitCost),
-        });
-
-        const lineSubtotal = qty * unitCost;
-        merchandiseSubtotal += lineSubtotal;
-
-        purchaseItems.push({
-          productId: String(created._id),
-          productName: created.name,
-          productCode: created.code,
+      // mode === "immediate"
+      const executed = await executeInventoryItem({
+        userId: _id,
+        storeId,
+        supplierName,
+        defaultSupplierDomain: supplierDomain,
+        defaultUpdateBuyPrice,
+        item: {
+          action: item.action === "create" ? "create" : "restock",
+          productId: item.productId,
+          name: item.name,
           quantity: qty,
-          unitCost: toMoneyString(unitCost),
-          subtotal: toMoneyString(lineSubtotal),
-        });
+          unitCost,
+          sellPrice: item.sellPrice,
+          marginPercentage: item.marginPercentage,
+          category: item.category,
+          brand: item.brand,
+          description: item.description,
+          imageUrl: item.imageUrl,
+          published: item.published,
+          sku: item.sku,
+          variantId: item.variantId,
+          productUrl: cleanUrl,
+          supplierDomain: itemDomain,
+          updateBuyPrice: item.updateBuyPrice,
+        },
+      });
 
-        createdProducts.push({
-          _id: String(created._id),
-          name: created.name,
-          code: created.code,
-          category: created.category,
-          stock: created.stock,
-          buyPrice: created.buyPrice,
-          sellPrice: created.sellPrice,
-          image: created.image || null,
-        });
+      merchandiseSubtotal += parseMoney(executed.purchaseItem.subtotal);
+      purchaseItems.push(executed.purchaseItem);
+
+      if (executed.kind === "restock") {
+        restockedProducts.push(executed.summaryRecord);
+      } else {
+        createdProducts.push(executed.summaryRecord);
       }
     }
 
     let createdPurchase: any = null;
-    if (createPurchaseRecord && purchaseItems.length > 0) {
+    if ((mode === "pending" || createPurchaseRecord) && purchaseItems.length > 0) {
       const totalCostNum =
         merchandiseSubtotal + shippingCostNum + commissionCostNum + otherCostsNum;
 
@@ -337,6 +282,8 @@ export async function POST(req: NextRequest) {
         user: _id,
         store: storeId,
         purchaseDate,
+        receivedAt: mode === "immediate" ? new Date() : null,
+        status: mode === "pending" ? "pendiente" : "recibido",
         supplier: supplierName,
         items: purchaseItems,
         merchandiseSubtotal: toMoneyString(merchandiseSubtotal),
@@ -345,20 +292,37 @@ export async function POST(req: NextRequest) {
         otherCosts: toMoneyString(otherCostsNum),
         otherCostsDetail,
         totalCost: toMoneyString(totalCostNum),
-        stockUpdated: true,
+        stockUpdated: mode === "immediate",
         notes:
           notes ||
           `Sincronizado desde carrito${supplierDomain ? ` (${supplierDomain})` : ""}`,
       });
     }
 
+    const pendingRestockCount =
+      mode === "pending"
+        ? purchaseItems.filter((it) => it.pendingAction === "restock").length
+        : 0;
+    const pendingCreateCount =
+      mode === "pending"
+        ? purchaseItems.filter((it) => it.pendingAction === "create").length
+        : 0;
+
     return NextResponse.json(
       {
         success: true,
-        message: "Sincronización completada con éxito.",
+        mode,
+        message:
+          mode === "pending"
+            ? "Pedido guardado como pendiente de recepción. Cuando llegue, confirmalo en Gastos para sumar stock y crear los productos."
+            : "Sincronización completada con éxito.",
         summary: {
+          mode,
+          status: mode === "pending" ? "pendiente" : "recibido",
           restockedCount: restockedProducts.length,
           createdCount: createdProducts.length,
+          pendingRestockCount,
+          pendingCreateCount,
           futureCount: futureProductsSaved.length,
           purchaseRecorded: Boolean(createdPurchase),
           purchaseTotal: createdPurchase ? createdPurchase.totalCost : "0.00",
