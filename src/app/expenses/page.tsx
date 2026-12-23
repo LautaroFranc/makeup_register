@@ -39,6 +39,7 @@ import {
   ShoppingCart,
   Clock,
   PackageCheck,
+  Smartphone,
 } from "lucide-react";
 import { formatDate, formatToARS } from "@/lib/utils";
 import {
@@ -288,6 +289,15 @@ export default function ExpensesPage() {
             >
               <Clock className="h-4 w-4 text-amber-600" />
               Pendientes ({pendingPurchases.length})
+            </Button>
+          </Link>
+          <Link href="/expenses/import" className="flex-1 sm:flex-none">
+            <Button
+              variant="outline"
+              className="w-full gap-1.5 border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100 text-xs sm:text-sm"
+            >
+              <Smartphone className="h-4 w-4 text-blue-600" />
+              Carrito Móvil
             </Button>
           </Link>
           <Button

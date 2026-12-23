@@ -275,6 +275,16 @@ export default function PendingPurchasesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link href="/expenses/import">
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5 bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100"
+            >
+              <Smartphone className="h-4 w-4" />
+              Importar Carrito Móvil
+            </Button>
+          </Link>
           <Link href="/expenses">
             <Button variant="outline" size="sm" className="gap-1.5 bg-white">
               <ArrowLeft className="h-4 w-4" />
