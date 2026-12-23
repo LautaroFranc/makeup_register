@@ -22,6 +22,7 @@ import {
   RefreshCw,
   BarChart3,
   Activity,
+  Clock,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -322,6 +323,16 @@ export default function Home() {
                 >
                   <ShoppingCart className="h-4 w-4" />
                   Ver Productos
+                </Button>
+              </Link>
+
+              <Link href="/expenses/pendientes" className="block">
+                <Button
+                  variant="outline"
+                  className="w-full justify-start gap-2 border-amber-200 bg-amber-50/70 text-amber-900 hover:bg-amber-100"
+                >
+                  <Clock className="h-4 w-4 text-amber-600" />
+                  Compras Pendientes
                 </Button>
               </Link>
             </CardContent>

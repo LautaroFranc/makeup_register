@@ -70,46 +70,52 @@ export async function GET(req: NextRequest) {
       .sort({ purchaseDate: -1, createdAt: -1 })
       .lean();
 
-    const missingImgProductIds = Array.from(
+    const productIdsToEnrich = Array.from(
       new Set(
         (pending as any[]).flatMap((p) =>
           (p.items || [])
             .filter(
               (it: any) =>
-                !it.imageUrl &&
-                it.productId &&
-                mongoose.isValidObjectId(it.productId)
+                it.productId && mongoose.isValidObjectId(it.productId)
             )
             .map((it: any) => String(it.productId))
         )
       )
     );
 
-    const productImgMap = new Map<string, string>();
-    if (missingImgProductIds.length > 0) {
+    const productMetaMap = new Map<string, any>();
+    if (productIdsToEnrich.length > 0) {
       const prods = await Product.find({
-        _id: { $in: missingImgProductIds },
+        _id: { $in: productIdsToEnrich },
         user: _id,
         store: String(store._id),
       })
-        .select("_id image images")
+        .select(
+          "_id image images supplierDomain supplierProductUrl supplierSku supplierVariantId"
+        )
         .lean();
 
       for (const prod of prods as any[]) {
-        const img = prod.images?.[0] || prod.image || "";
-        if (img) productImgMap.set(String(prod._id), img);
+        productMetaMap.set(String(prod._id), prod);
       }
     }
 
     const enrichedPending = (pending as any[]).map((p) => ({
       ...p,
-      items: (p.items || []).map((it: any) => ({
-        ...it,
-        imageUrl:
-          it.imageUrl ||
-          (it.productId ? productImgMap.get(String(it.productId)) : "") ||
-          "",
-      })),
+      items: (p.items || []).map((it: any) => {
+        const prod = it.productId ? productMetaMap.get(String(it.productId)) : null;
+        return {
+          ...it,
+          imageUrl:
+            it.imageUrl || prod?.images?.[0] || prod?.image || "",
+          supplierDomain: it.supplierDomain || prod?.supplierDomain || "",
+          supplierProductUrl:
+            it.supplierProductUrl || prod?.supplierProductUrl || "",
+          supplierSku: it.supplierSku || prod?.supplierSku || "",
+          supplierVariantId:
+            it.supplierVariantId || prod?.supplierVariantId || "",
+        };
+      }),
     }));
 
     return NextResponse.json({

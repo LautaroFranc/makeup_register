@@ -25,6 +25,7 @@ import {
   Telescope,
   Bot,
   Wallet,
+  Clock,
 } from "lucide-react";
 
 import {
@@ -160,6 +161,11 @@ const menuGroups = [
         title: "Márgenes y Gastos",
         url: "/expenses",
         icon: Wallet,
+      },
+      {
+        title: "Compras Pendientes",
+        url: "/expenses/pendientes",
+        icon: Clock,
       },
       {
         title: "Envíos",

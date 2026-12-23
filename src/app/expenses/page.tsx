@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Card,
   CardContent,
@@ -280,6 +281,15 @@ export default function ExpensesPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link href="/expenses/pendientes" className="flex-1 sm:flex-none">
+            <Button
+              variant="outline"
+              className="w-full gap-1.5 border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 text-xs sm:text-sm"
+            >
+              <Clock className="h-4 w-4 text-amber-600" />
+              Pendientes ({pendingPurchases.length})
+            </Button>
+          </Link>
           <Button
             onClick={() => {
               setEditingPurchase(null);
