@@ -38,8 +38,12 @@ import {
   Percent,
   Receipt,
   Plus,
+  FileDown,
+  ExternalLink,
 } from "lucide-react";
 import { formatDate, formatToARS } from "@/lib/utils";
+import { exportPurchasesToPdf } from "@/lib/exportPurchasePdf";
+import { useToast } from "@/hooks/use-toast";
 import {
   BusinessExpenseRecord,
   MerchandisePurchaseRecord,
@@ -77,6 +81,7 @@ export function PurchaseHistoryTab({
   onNewOperatingExpense,
   onDeleteOperatingExpense,
 }: PurchaseHistoryTabProps) {
+  const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [deletingPurchase, setDeletingPurchase] =
     useState<MerchandisePurchaseRecord | null>(null);
@@ -121,6 +126,22 @@ export function PurchaseHistoryTab({
     );
     setDeletingId(null);
     setDeletingPurchase(null);
+  };
+
+  const handleExportPdf = (
+    list: MerchandisePurchaseRecord[],
+    title?: string
+  ) => {
+    if (!list.length) return;
+    const opened = exportPurchasesToPdf(list, { title });
+    if (!opened) {
+      toast({
+        title: "Ventana emergente bloqueada",
+        description:
+          "Permití las ventanas emergentes en tu navegador para generar el PDF.",
+        variant: "destructive",
+      });
+    }
   };
 
   return (
@@ -202,10 +223,28 @@ export function PurchaseHistoryTab({
                   className="pl-8 w-full sm:w-56 h-9 text-sm"
                 />
               </div>
-              <Button size="sm" onClick={onNewPurchase} className="gap-1.5 h-9">
-                <Plus className="h-4 w-4" />
-                Nueva Compra
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    handleExportPdf(
+                      filteredPurchases,
+                      "Historial de Gastos de Mercadería"
+                    )
+                  }
+                  disabled={filteredPurchases.length === 0}
+                  className="gap-1.5 h-9"
+                >
+                  <FileDown className="h-4 w-4" />
+                  Exportar PDF
+                </Button>
+                <Button size="sm" onClick={onNewPurchase} className="gap-1.5 h-9">
+                  <Plus className="h-4 w-4" />
+                  Nueva Compra
+                </Button>
+              </div>
             </div>
           </div>
         </CardHeader>
@@ -258,21 +297,49 @@ export function PurchaseHistoryTab({
                         </div>
                       </div>
 
-                      <ul className="space-y-1 border-t pt-2">
+                      <ul className="space-y-1.5 border-t pt-2">
                         {p.items.map((it, idx) => (
                           <li
                             key={idx}
-                            className="flex flex-wrap items-center gap-1.5 text-xs"
+                            className="flex items-center gap-2 text-xs"
                           >
-                            <Badge variant="outline" className="font-semibold">
-                              {it.quantity}×
-                            </Badge>
-                            <span className="font-medium text-gray-800">
-                              {it.productName}
-                            </span>
-                            <span className="text-gray-400">
-                              ({formatToARS(parseFloat(it.unitCost) || 0)} c/u)
-                            </span>
+                            {it.imageUrl ? (
+                              <img
+                                src={it.imageUrl}
+                                alt={it.productName}
+                                className="h-9 w-9 rounded object-cover border shrink-0 bg-slate-50"
+                              />
+                            ) : (
+                              <div className="flex h-9 w-9 items-center justify-center rounded border bg-slate-100 text-slate-400 shrink-0">
+                                <Package className="h-4 w-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant="outline" className="font-semibold">
+                                  {it.quantity}×
+                                </Badge>
+                                <span className="font-medium text-gray-800">
+                                  {it.productName}
+                                </span>
+                                <span className="text-gray-400">
+                                  ({formatToARS(parseFloat(it.unitCost) || 0)} c/u)
+                                </span>
+                              </div>
+                              {it.supplierProductUrl && (
+                                <a
+                                  href={it.supplierProductUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline mt-0.5 max-w-full truncate"
+                                >
+                                  <ExternalLink className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">
+                                    {it.supplierProductUrl}
+                                  </span>
+                                </a>
+                              )}
+                            </div>
                           </li>
                         ))}
                       </ul>
@@ -304,6 +371,23 @@ export function PurchaseHistoryTab({
                             Confirmar llegada (OK)
                           </Button>
                         )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1 text-xs"
+                          onClick={() =>
+                            handleExportPdf(
+                              [p],
+                              `Compra - ${p.supplier || "Proveedor"} (${formatDate(
+                                p.purchaseDate
+                              )})`
+                            )
+                          }
+                        >
+                          <FileDown className="h-3.5 w-3.5" />
+                          PDF
+                        </Button>
                         <Button
                           type="button"
                           variant="outline"
@@ -380,21 +464,49 @@ export function PurchaseHistoryTab({
                           </TableCell>
 
                           <TableCell className="align-top">
-                            <ul className="space-y-1">
+                            <ul className="space-y-1.5">
                               {p.items.map((it, idx) => (
                                 <li
                                   key={idx}
-                                  className="flex flex-wrap items-center gap-1.5 text-xs"
+                                  className="flex items-center gap-2 text-xs"
                                 >
-                                  <Badge variant="outline" className="font-semibold">
-                                    {it.quantity}×
-                                  </Badge>
-                                  <span className="font-medium text-gray-800">
-                                    {it.productName}
-                                  </span>
-                                  <span className="text-gray-400">
-                                    ({formatToARS(parseFloat(it.unitCost) || 0)} c/u)
-                                  </span>
+                                  {it.imageUrl ? (
+                                    <img
+                                      src={it.imageUrl}
+                                      alt={it.productName}
+                                      className="h-9 w-9 rounded object-cover border shrink-0 bg-slate-50"
+                                    />
+                                  ) : (
+                                    <div className="flex h-9 w-9 items-center justify-center rounded border bg-slate-100 text-slate-400 shrink-0">
+                                      <Package className="h-4 w-4" />
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <Badge variant="outline" className="font-semibold">
+                                        {it.quantity}×
+                                      </Badge>
+                                      <span className="font-medium text-gray-800">
+                                        {it.productName}
+                                      </span>
+                                      <span className="text-gray-400">
+                                        ({formatToARS(parseFloat(it.unitCost) || 0)} c/u)
+                                      </span>
+                                    </div>
+                                    {it.supplierProductUrl && (
+                                      <a
+                                        href={it.supplierProductUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:underline mt-0.5 max-w-[340px] truncate"
+                                      >
+                                        <ExternalLink className="h-3 w-3 shrink-0" />
+                                        <span className="truncate">
+                                          {it.supplierProductUrl}
+                                        </span>
+                                      </a>
+                                    )}
+                                  </div>
                                 </li>
                               ))}
                             </ul>
@@ -438,6 +550,23 @@ export function PurchaseHistoryTab({
                                   Dar OK
                                 </Button>
                               )}
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-gray-600 hover:text-indigo-600"
+                                onClick={() =>
+                                  handleExportPdf(
+                                    [p],
+                                    `Compra - ${p.supplier || "Proveedor"} (${formatDate(
+                                      p.purchaseDate
+                                    )})`
+                                  )
+                                }
+                                title="Exportar esta compra a PDF con imágenes y links"
+                              >
+                                <FileDown className="h-4 w-4" />
+                              </Button>
                               <Button
                                 type="button"
                                 variant="ghost"
